@@ -332,7 +332,6 @@ static void build_now_playing(lv_obj_t *screen) {
   lv_obj_set_pos(s_cover, COL_X, COVER_Y);
   lv_obj_set_size(s_cover, COL_W, COL_W);
   lv_image_set_inner_align(s_cover, LV_IMAGE_ALIGN_CENTER);
-  lv_image_set_scale(s_cover, 256 * COL_W / 480);
   lv_image_set_antialias(s_cover, true);
   lv_obj_set_style_radius(s_cover, 28, LV_PART_MAIN);
   lv_obj_set_style_clip_corner(s_cover, true, LV_PART_MAIN);
@@ -463,7 +462,9 @@ static void update_now_playing() {
   const bool ready = image_ready(s_cover_dl, cover_url);
   if (ready && s_cover_bound_url != cover_url) {
     lv_image_set_src(s_cover, nullptr);
-    lv_image_set_src(s_cover, s_cover_dl->get_lv_image_dsc());
+    const lv_image_dsc_t *picture = s_cover_dl->get_lv_image_dsc();
+    lv_image_set_src(s_cover, picture);
+    lv_image_set_scale(s_cover, 256 * COL_W / picture->header.w);
     s_cover_bound_url = cover_url;
   }
   set_visible(s_cover, ready);

@@ -14,6 +14,7 @@ namespace ma_skeleton {
 struct Fonts {
   const lv_font_t *text14, *text17, *text20, *text26, *text30, *text34, *icon24, *icon28, *icon34, *icon48;
   const lv_font_t *text52;
+  const lv_font_t *text44, *icon72;  // the 10-inch layout's title and transport keys
 };
 
 // Makes the hidden dashboard (1280 x 800 on a panel that large, else 720 x 720) on `parent` and fills the handles

@@ -14,7 +14,7 @@ namespace esphome::tessera_music {
 // A tap on the Now playing tile opens the espcontrol MA dashboard over the whole glass.
 class TesseraMusic : public Component, public tessera::Plugin {
  public:
-  static constexpr int FONTS = 11;
+  static constexpr int FONTS = 13;
 
   void setup() override;
   void loop() override;
@@ -42,7 +42,7 @@ class TesseraMusic : public Component, public tessera::Plugin {
   }
   // The dashboard's Outfit (14, 17, 20, 26, 30, 34, 52 px): the largest no taller than `max_px`, null when none is.
   const lv_font_t *text_font(int max_px) const {
-    static constexpr int SIZES[] = {14, 17, 20, 26, 30, 34, 0, 0, 0, 0, 52};
+    static constexpr int SIZES[] = {14, 17, 20, 26, 30, 34, 0, 0, 0, 0, 52, 0, 0};  // 44 is the dashboard's own
     const lv_font_t *best = nullptr;
     int best_px = 0;
     for (int i = 0; i < FONTS; i++)

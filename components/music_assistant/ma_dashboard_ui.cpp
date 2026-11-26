@@ -1,6 +1,7 @@
 #include "ma_dashboard_ui.h"
 #include "ma_theme.h"
 #include "ma_widgets.h"
+#include "ma_flat.h"
 
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
@@ -29,6 +30,9 @@ static constexpr uint32_t VOL_SEND_THROTTLE_MS = 250;
 static const char *GLYPH_REPEAT_OFF = "\U000F0457";
 static const char *GLYPH_REPEAT_ALL = "\U000F0456";
 static const char *GLYPH_REPEAT_ONE = "\U000F0458";
+static const char *GLYPH_STAR = "\U000F04CE";
+static const char *GLYPH_STAR_OUTLINE = "\U000F04D2";
+static const char *GLYPH_VOL_LOW = "\U000F057F";
 
 static MusicAssistant *s_client = nullptr;
 static Handles H;
@@ -63,6 +67,20 @@ static void set_title(const char *text) {
   lv_obj_set_y(H.title, s_title_y + (s_title_h - lv_font_get_line_height(font)) / 2);
 }
 
+// Flat: the title takes one line or two, and the artist follows right under it.
+static void place_artist(const char *title) {
+  if (!H.flat || H.title == nullptr || H.artist == nullptr) return;
+  const lv_font_t *font = lv_obj_get_style_text_font(H.title, LV_PART_MAIN);
+  lv_point_t size;
+  // not the label's text: in dots mode it already holds the cut one
+  lv_text_get_size(&size, title, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  const int32_t line = lv_font_get_line_height(font);
+  const int32_t height = size.x > lv_obj_get_style_width(H.title, LV_PART_MAIN) ? 2 * line : line;
+  if (lv_obj_get_style_height(H.title, LV_PART_MAIN) == height) return;
+  lv_obj_set_height(H.title, height);
+  lv_obj_set_y(H.artist, lv_obj_get_style_y(H.title, LV_PART_MAIN) + height + 6);
+}
+
 static std::string fmt_mmss(uint32_t s) {
   char b[10];
   snprintf(b, sizeof(b), "%u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
@@ -72,16 +90,19 @@ static std::string fmt_mmss(uint32_t s) {
 // Style setters invalidate even when the value does not change — compare
 // first (these run on every data revision).
 static void set_color(lv_obj_t *obj, uint32_t color) {
+  if (obj == nullptr) return;
   if ((lv_color_to_u32(lv_obj_get_style_text_color(obj, LV_PART_MAIN)) & 0xFFFFFF) == color) return;
   lv_obj_set_style_text_color(obj, lv_color_hex(color), LV_PART_MAIN);
 }
 
 static void set_bg_color(lv_obj_t *obj, uint32_t color) {
+  if (obj == nullptr) return;
   if ((lv_color_to_u32(lv_obj_get_style_bg_color(obj, LV_PART_MAIN)) & 0xFFFFFF) == color) return;
   lv_obj_set_style_bg_color(obj, lv_color_hex(color), LV_PART_MAIN);
 }
 
 static void set_bg_opa(lv_obj_t *obj, lv_opa_t opa) {
+  if (obj == nullptr || H.flat) return;
   if (lv_obj_get_style_bg_opa(obj, LV_PART_MAIN) == opa) return;
   lv_obj_set_style_bg_opa(obj, opa, LV_PART_MAIN);
 }
@@ -237,6 +258,17 @@ static void style_volume(lv_obj_t *s) {
   lv_obj_set_style_pad_all(s, 6, LV_PART_KNOB);
   lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_KNOB);
   lv_obj_set_style_pad_ver(s, 4, LV_PART_MAIN);
+}
+
+// Flat: plain white bars without a knob, as on the wall tablets.
+static void style_flat_bar(lv_obj_t *s) {
+  lv_obj_set_style_bg_color(s, lv_color_hex(COL_TEXT), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(s, 66, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(s, lv_color_hex(COL_TEXT), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_opa(s, 225, LV_PART_INDICATOR);
+  lv_obj_set_style_bg_opa(s, LV_OPA_TRANSP, LV_PART_KNOB);
+  lv_obj_set_style_shadow_width(s, 0, LV_PART_KNOB);
+  lv_obj_set_ext_click_area(s, 22);
 }
 
 // ── ambient background (soft glow in the cover's colors) ────────────────────
@@ -411,6 +443,10 @@ static bool ensure_glow_buffers() {
 
 static void paint_glow_row(int y) {
   uint16_t *row = s_glow_buf[1 - s_glow_front] + y * GLOW_W;
+  if (H.flat) {
+    ma_flat::paint_row(row, y);
+    return;
+  }
   const float ay = s_job.ay[y], by = s_job.by[y];
   for (int x = 0; x < GLOW_W; x++) {
     Rgb c = mix(s_job.base, s_job.upper, s_job.ax[x] * ay);
@@ -453,6 +489,7 @@ static bool start_glow_job(const lv_image_dsc_t *thumb, const std::string &url) 
   if (thumb == nullptr || thumb->data == nullptr || thumb->header.cf != LV_COLOR_FORMAT_RGB565 ||
       thumb->header.w < 2 || thumb->header.h < 2 || !ensure_glow_buffers())
     return false;
+  if (H.flat && !ma_flat::prepare(thumb, GLOW_W, GLOW_H)) return false;
   s_job.upper = glow_color(vivid_mean(thumb, true), 150);
   s_job.lower = glow_color(vivid_mean(thumb, false), 140);
   s_job.base = mix(from_hex(COL_BG), mix(s_job.upper, s_job.lower, 0.5f), 0.10f);
@@ -633,18 +670,22 @@ static void update_static_() {
   // now playing
   const bool nothing = np.title.empty();
   set_title(nothing ? "Nichts läuft" : np.title.c_str());
-  set_lbl(H.artist, nothing ? "" : np.artist.c_str());
+  const std::string by = H.flat && !np.album.empty() ? np.artist + " · " + np.album : np.artist;
+  set_lbl(H.artist, nothing ? "" : by.c_str());
+  place_artist(nothing ? "" : np.title.c_str());
   set_lbl(H.album, nothing ? "" : np.album.c_str());
 
-  // player pill
-  set_lbl(H.player_name, p != nullptr ? p->display_name.c_str() : "—");
+  // player pill (flat: the room between the times, with "+N" in the same line)
   const size_t members = p != nullptr ? p->group_members.size() : 0;
+  std::string room = p != nullptr ? p->display_name : "—";
+  if (H.flat && members > 1) room += " +" + std::to_string(members - 1);
+  set_lbl(H.player_name, room.c_str());
   const bool badge = members > 1;
   const bool badge_vis = H.group_badge == nullptr || !lv_obj_has_flag(H.group_badge, LV_OBJ_FLAG_HIDDEN);
   if (badge_vis != badge && H.group_badge != nullptr)
       (badge ? lv_obj_clear_flag : lv_obj_add_flag)(H.group_badge, LV_OBJ_FLAG_HIDDEN);
   // the name gives way to the "+N" badge
-  if (H.player_name != nullptr) lv_obj_set_width(H.player_name, badge ? s_player_name_w - 40 : s_player_name_w);
+  if (H.player_name != nullptr && !H.flat) lv_obj_set_width(H.player_name, badge ? s_player_name_w - 40 : s_player_name_w);
   if (badge) {
     char b[8];
     snprintf(b, sizeof(b), "+%u", (unsigned)(members - 1));
@@ -656,11 +697,13 @@ static void update_static_() {
   set_color(H.shuffle_icon, np.shuffle ? COL_ACCENT : COL_MUTED);
   // favourite: filled accent heart on the accent "selected" style; not a
   // favourite: grey outline on plain glass
-  if (H.fav_icon != nullptr) {
+  if (H.flat) {
+    set_lbl(H.fav_icon, np.favorite ? GLYPH_STAR : GLYPH_STAR_OUTLINE);
+  } else if (H.fav_icon != nullptr) {
     set_lbl(H.fav_icon, np.favorite ? GLYPH_HEART : GLYPH_HEART_OUTLINE);
     set_color(H.fav_icon, np.favorite ? COL_ACCENT : COL_GRAY);
   }
-  if (H.fav_btn != nullptr) {
+  if (H.fav_btn != nullptr && !H.flat) {
     if (np.favorite)
       widgets::style_selected(H.fav_btn);
     else
@@ -671,7 +714,7 @@ static void update_static_() {
   set_color(H.repeat_icon, np.repeat != "off" ? COL_ACCENT : COL_MUTED);
 
   // mute + volume
-  set_lbl(H.mute_icon, (p != nullptr && p->muted) ? GLYPH_VOL_OFF : GLYPH_VOL_HIGH);
+  set_lbl(H.mute_icon, (p != nullptr && p->muted) ? GLYPH_VOL_OFF : (H.flat ? GLYPH_VOL_LOW : GLYPH_VOL_HIGH));
   if (!s_vol_dragging && p != nullptr && p->volume_level >= 0 && H.vol != nullptr) {
     lv_slider_set_value(H.vol, p->volume_level, LV_ANIM_OFF);
     char b[8];
@@ -807,9 +850,14 @@ void bind(MusicAssistant *client, const Handles &h,
     s_title_y = lv_obj_get_style_y(H.title, LV_PART_MAIN);
     s_title_h = lv_obj_get_style_height(H.title, LV_PART_MAIN);
   }
-  style_progress(H.progress);
-  create_wave_();
-  style_volume(H.vol);
+  if (H.flat) {
+    style_flat_bar(H.progress);
+    style_flat_bar(H.vol);
+  } else {
+    style_progress(H.progress);
+    create_wave_();
+    style_volume(H.vol);
+  }
   lv_slider_set_range(H.progress, 0, 1000);
   lv_slider_set_range(H.vol, 0, 100);
 
@@ -817,6 +865,7 @@ void bind(MusicAssistant *client, const Handles &h,
     if (obj != nullptr) lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, ud);
   };
   click(H.back_btn, on_close, nullptr);
+  click(H.cover_tap, on_close, nullptr);
   click(H.play_btn, on_transport, (void *)(intptr_t) 0);
   click(H.prev_btn, on_transport, (void *)(intptr_t) 1);
   click(H.next_btn, on_transport, (void *)(intptr_t) 2);

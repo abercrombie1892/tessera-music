@@ -24,6 +24,8 @@ namespace music_assistant {
 namespace ma_ui {
 
 struct Handles {
+  bool flat = false;  // the 10-inch layout: bare keys, the cover painted into the backdrop
+  lv_obj_t *cover_tap = nullptr;  // flat: a tap on the cover closes
   lv_obj_t *dashboard = nullptr;
   lv_obj_t *screen1 = nullptr;
   lv_obj_t *screen2 = nullptr;
