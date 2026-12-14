@@ -126,6 +126,22 @@ static void text_color(lv_obj_t *label, uint32_t color) {
     lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
 }
 
+// The cover over the whole tile (cut from its middle), shaded a little at the head and more at the foot, so the white
+// words and keys read on any picture.
+static void paint_full(uint16_t *pixels, int w, int h, const lv_image_dsc_t *cover) {
+  const int side = cover->header.w, stride = cover->header.stride / 2, big = std::max(w, h);
+  const auto *src = reinterpret_cast<const uint16_t *>(cover->data);
+  dither(pixels, w, h, [&](int x, int y, float *want) {
+    const int sx = (x + (big - w) / 2) * side / big, sy = (y + (big - h) / 2) * side / big;
+    const uint16_t v = src[sy * stride + sx];
+    const float fy = (float) y / std::max(1, h - 1);
+    const float shade = 1.0f - 0.35f * std::max(0.0f, 1.0f - fy / 0.25f) - 0.65f * std::max(0.0f, (fy - 0.55f) / 0.45f);
+    want[0] = ((v >> 11) & 0x1F) * (255.0f / 31) * shade;
+    want[1] = ((v >> 5) & 0x3F) * (255.0f / 63) * shade;
+    want[2] = (v & 0x1F) * (255.0f / 31) * shade;
+  });
+}
+
 // Now playing: the cover, the title, the artist and how far the track is, for one room or whatever plays.
 class NowTile : public tessera::Tile {
  public:
@@ -149,6 +165,12 @@ class NowTile : public tessera::Tile {
     const std::string title = c.options["title"] | "large";
     show_title_ = title != "off";
     title_font_ = title == "normal" ? Font::TITLE : Font::HEADLINE;
+    // A big tile is the cover itself with a few words and keys on it; all the rest is one tap away on the player.
+    full_ = width_ >= ui::mm(60) && height_ >= ui::mm(50);
+    if (full_) {
+      create_full_(c.parent);
+      return;
+    }
     side_by_side_ = width_ >= height_ * 13 / 10;
     roomy_ = side_by_side_ && height_ >= ui::mm(70);
     // A big tile (the 10-inch's) takes the plugin's own larger Outfit for the words: Tessera's fonts stop at its
@@ -225,6 +247,10 @@ class NowTile : public tessera::Tile {
 
   void on_tick(uint32_t) override {
     plugin_->seen();
+    if (full_) {
+      tick_full_();
+      return;
+    }
     auto *ma = plugin_->ma();
     if (ma == nullptr || !ma->is_connected()) {
       ui::set_text(title_, plugin_->text("connecting"));
@@ -252,6 +278,7 @@ class NowTile : public tessera::Tile {
   }
 
   void on_theme() override {
+    if (full_) return;  // white on the cover in every look
     ui::set_color(title_, theme::INK);
     ui::set_color(artist_, theme::MUTED);
     ui::set_color(elapsed_, theme::SUBTLE);
@@ -267,6 +294,119 @@ class NowTile : public tessera::Tile {
   void on_tap() override {}
 
  protected:
+  void create_full_(lv_obj_t *parent) {
+    const int key = ui::mm(11), side = key * 3 / 4, bar_h = std::max(3, ui::px(5)), gap = ui::px(10);
+    lv_obj_t *open = lv_obj_create(parent);
+    lv_obj_remove_style_all(open);
+    lv_obj_set_size(open, width_, height_);
+    lv_obj_add_flag(open, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_user_data(open, reinterpret_cast<void *>(static_cast<intptr_t>(KEY_COVER)));
+    lv_obj_add_event_cb(open, on_key_, LV_EVENT_CLICKED, this);
+
+    const lv_font_t *speaker = plugin_->icon_font(ui::mm(5));
+    lv_obj_t *mark = ui::label(parent, Font::ICON_SMALL, theme::INK);
+    if (speaker != nullptr) lv_obj_set_style_text_font(mark, speaker, 0);
+    lv_label_set_text(mark, GLYPH_SPEAKER);
+    lv_obj_set_pos(mark, 0, 0);
+    text_color(mark, 0xFFFFFF);
+    room_ = word_(parent, Font::BODY_LARGE, ui::mm(7), 0, width_ - ui::mm(7) - 2 * side - 2 * gap, 0xFFFFFF);
+
+    quieter_ = sign_(parent, KEY_QUIETER, "-", width_ - 2 * side - gap, side);
+    louder_ = sign_(parent, KEY_LOUDER, "+", width_ - side, side);
+
+    const int bar_y = height_ - bar_h, keys_y = bar_y - key - gap;
+    const int keys_w = key + 2 * side + 2 * gap, text_w = width_ - keys_w - gap;
+    const lv_font_t *beside = plugin_->icon_font(side * 4 / 5), *middle = plugin_->icon_font(key * 3 / 5);
+    const int left = width_ - keys_w, side_y = keys_y + (key - side) / 2;
+    prev_ = bare_(key_(parent, KEY_PREV, ui::icon(ICON_PREV).c_str(), beside, left, side_y, side, GLASS));
+    play_ = key_(parent, KEY_PLAY, ui::icon(ICON_PLAY).c_str(), middle, left + side + gap, keys_y, key, GLASS);
+    next_ = bare_(key_(parent, KEY_NEXT, ui::icon(ICON_NEXT).c_str(), beside, width_ - side, side_y, side, GLASS));
+    lv_obj_set_style_bg_color(play_, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_opa(play_, 225, 0);
+    text_color(glyph_of(play_), 0x1A1A1A);
+
+    const int words_h = ui::line_height(Font::HEADLINE) + ui::line_height(Font::BODY_LARGE);
+    const int words_y = bar_y - gap - words_h;
+    title_ = word_(parent, Font::HEADLINE, 0, words_y, text_w, 0xFFFFFF);
+    artist_ = word_(parent, Font::BODY_LARGE, 0, words_y + ui::line_height(Font::HEADLINE), text_w, 0xE6E1D9);
+    progress_ = bar_line_(parent, bar_y, bar_h);
+  }
+
+  static lv_obj_t *word_(lv_obj_t *parent, Font font, int x, int y, int w, uint32_t color) {
+    lv_obj_t *label = ui::label(parent, font, theme::INK);
+    lv_obj_set_pos(label, x, y);
+    lv_obj_set_size(label, w, ui::line_height(font));
+    text_color(label, color);
+    return label;
+  }
+
+  static lv_obj_t *bare_(lv_obj_t *key) {
+    lv_obj_set_style_bg_opa(key, 0, 0);
+    lv_obj_set_style_bg_opa(key, 70, LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(key, 0, 0);
+    text_color(glyph_of(key), 0xFFFFFF);
+    return key;
+  }
+
+  // A "-" or "+" in the words' font (the icon font has neither).
+  lv_obj_t *sign_(lv_obj_t *parent, int code, const char *sign, int x, int side) {
+    lv_obj_t *key = bare_(key_(parent, code, "", nullptr, x, 0, side, GLASS));
+    lv_obj_t *label = glyph_of(key);
+    lv_obj_set_style_text_font(label, plugin_->text_font(34) != nullptr ? plugin_->text_font(34)
+                                                                        : lv_obj_get_style_text_font(room_, LV_PART_MAIN), 0);
+    lv_obj_set_size(label, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_label_set_text(label, sign);
+    lv_obj_center(label);
+    return key;
+  }
+
+  lv_obj_t *bar_line_(lv_obj_t *parent, int y, int h) {
+    lv_obj_t *bar = lv_bar_create(parent);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_pos(bar, 0, y);
+    lv_obj_set_size(bar, width_, h);
+    lv_bar_set_range(bar, 0, 1000);
+    for (lv_part_t part : {LV_PART_MAIN, LV_PART_INDICATOR}) {
+      lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, part);
+      lv_obj_set_style_bg_color(bar, lv_color_hex(0xFFFFFF), part);
+      lv_obj_set_style_bg_opa(bar, part == LV_PART_MAIN ? 80 : 255, part);
+    }
+    return bar;
+  }
+
+  void tick_full_() {
+    auto *ma = plugin_->ma();
+    if (ma == nullptr || !ma->is_connected()) {
+      ui::set_text(title_, plugin_->text("connecting"));
+      ui::set_text(artist_, "");
+      paint_ground_();
+      return;
+    }
+    plugin_->follow_room(player_);
+    const auto &now = ma->now_playing();
+    const auto *player = ma->player(ma->selected_player());
+    const bool playing = player != nullptr && player->playback_state == "playing";
+    ui::set_text(room_, player != nullptr ? printable(player->display_name, Font::BODY_LARGE) : "");
+    ui::set_text(title_, now.title.empty() ? plugin_->text("nothing") : printable(now.title, Font::HEADLINE));
+    ui::set_text(artist_, printable(now.artist, Font::BODY_LARGE));
+    ui::set_text(glyph_of(play_), ui::icon(playing ? ICON_PAUSE : ICON_PLAY));
+    const uint32_t duration = now.duration_s;
+    const uint32_t elapsed = std::min((uint32_t) ma->elapsed_now(), duration);
+    lv_bar_set_value(progress_, duration ? (int) (1000ull * elapsed / duration) : 0, LV_ANIM_OFF);
+    plugin_->cover().request(now.image_url, std::max(lv_obj_get_width(card_), lv_obj_get_height(card_)));
+    const uint32_t tone = plugin_->cover().tone();
+    if (tone != 0) tone_ = tone;
+    paint_ground_();
+  }
+
+  void step_volume_(int step) {
+    auto *ma = plugin_->ma();
+    if (ma == nullptr || !ma->is_connected()) return;
+    const auto *player = ma->player(ma->selected_player());
+    if (player == nullptr || player->volume_level < 0) return;
+    ma->cmd_set_volume(std::clamp((int) player->volume_level + step, 0, 100));
+  }
+
   void paint_cover_() {
     CoverLoader &cover = plugin_->cover();
     if (cover.revision() == cover_revision_) return;
@@ -433,7 +573,7 @@ class NowTile : public tessera::Tile {
     if (lv_obj_get_x(ball_) != bx || lv_obj_get_y(ball_) != by) lv_obj_set_pos(ball_, bx, by);
   }
 
-  enum Key : int { KEY_PREV = 1, KEY_PLAY, KEY_NEXT, KEY_COVER, KEY_QUEUE, KEY_ROOMS, KEY_VOLUME };
+  enum Key : int { KEY_PREV = 1, KEY_PLAY, KEY_NEXT, KEY_COVER, KEY_QUEUE, KEY_ROOMS, KEY_VOLUME, KEY_QUIETER, KEY_LOUDER };
 
   // The words and keys under the cover, their height; the keys take what the card has left, a finger's size at most.
   int layout_() {
@@ -626,6 +766,10 @@ class NowTile : public tessera::Tile {
   }
 
   void press_(int code) {
+    if (code == KEY_QUIETER || code == KEY_LOUDER) {
+      step_volume_(code == KEY_LOUDER ? 5 : -5);
+      return;
+    }
     if (code == KEY_VOLUME) {
       show_volume_(!volume_open_);
       return;
@@ -647,7 +791,7 @@ class NowTile : public tessera::Tile {
   void paint_ground_() {
     const int w = lv_obj_get_width(card_), h = lv_obj_get_height(card_);
     if (w <= 0 || h <= 0) return;
-    const lv_image_dsc_t *cover = blur_ ? plugin_->cover().picture() : nullptr;
+    const lv_image_dsc_t *cover = blur_ || full_ ? plugin_->cover().picture() : nullptr;
     const uint32_t made_of = cover != nullptr ? plugin_->cover().revision() : 0;
     if (tone_ != ground_tone_ || made_of != ground_cover_ || w != ground_.header.w || h != ground_.header.h) {
       const size_t bytes = (size_t) w * h * 2;
@@ -658,7 +802,9 @@ class NowTile : public tessera::Tile {
         ground_cap_ = ground_px_ == nullptr ? 0 : bytes;
         if (ground_px_ == nullptr) return;
       }
-      if (cover != nullptr)
+      if (cover != nullptr && full_)
+        paint_full(reinterpret_cast<uint16_t *>(ground_px_), w, h, cover);
+      else if (cover != nullptr)
         paint_blur(reinterpret_cast<uint16_t *>(ground_px_), w, h, cover);
       else
         paint_ground(reinterpret_cast<uint16_t *>(ground_px_), w, h, lit(tone_, 140), lit(tone_, 60));
@@ -690,7 +836,8 @@ class NowTile : public tessera::Tile {
   lv_image_dsc_t ground_{};
   uint8_t *ground_px_{nullptr};
   size_t ground_cap_{0};
-  bool show_title_{true}, side_by_side_{false};
+  bool show_title_{true}, side_by_side_{false}, full_{false};
+  lv_obj_t *progress_{}, *quieter_{}, *louder_{};
   Font title_font_{Font::HEADLINE};
   const lv_font_t *title_big_{nullptr}, *artist_big_{nullptr};
   // Beside the cover the words need a column of 34 mm at least: a narrow tile (the 4-inch's) gets a smaller cover, never

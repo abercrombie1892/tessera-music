@@ -157,6 +157,139 @@ void add_press_feedback(lv_obj_t *obj, uint8_t pressed_opa) {
   lv_obj_set_style_bg_opa(obj, pressed_opa, LV_PART_MAIN | LV_STATE_PRESSED);
 }
 
+static constexpr uint32_t HELD_LONG_MS = 1500;
+static lv_obj_t *s_armed = nullptr;
+static uint32_t s_pressed_ms = 0;
+static bool s_long_sent = false;
+
+uint32_t chosen_event() {
+  static const uint32_t id = lv_event_register_id();
+  return id;
+}
+
+uint32_t held_long_event() {
+  static const uint32_t id = lv_event_register_id();
+  return id;
+}
+
+void cancel_hold() {
+  if (s_armed != nullptr) lv_obj_remove_state(s_armed, LV_STATE_USER_1);
+  s_armed = nullptr;
+}
+
+static bool scrolling() { return lv_indev_get_scroll_obj(lv_indev_active()) != nullptr; }
+
+static void on_hold(lv_event_t *e) {
+  lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  switch (lv_event_get_code(e)) {
+    case LV_EVENT_PRESSED:
+      cancel_hold();
+      s_pressed_ms = lv_tick_get();
+      s_long_sent = false;
+      break;
+    case LV_EVENT_LONG_PRESSED:
+      if (scrolling()) return;
+      s_armed = obj;
+      lv_obj_add_state(obj, LV_STATE_USER_1);  // lights up: letting go now chooses it
+      break;
+    case LV_EVENT_LONG_PRESSED_REPEAT:
+      if (s_armed != obj || s_long_sent || scrolling() || lv_tick_elaps(s_pressed_ms) < HELD_LONG_MS) return;
+      s_long_sent = true;
+      lv_obj_send_event(obj, static_cast<lv_event_code_t>(held_long_event()), nullptr);
+      break;
+    case LV_EVENT_RELEASED: {
+      const bool chosen = s_armed == obj && !scrolling();
+      cancel_hold();
+      if (chosen) lv_obj_send_event(obj, static_cast<lv_event_code_t>(chosen_event()), nullptr);
+      break;
+    }
+    case LV_EVENT_PRESS_LOST:
+      cancel_hold();
+      break;
+    default:
+      break;
+  }
+}
+
+void require_hold(lv_obj_t *obj) {
+  lv_obj_set_style_bg_opa(obj, 90, LV_PART_MAIN | LV_STATE_USER_1);
+  lv_obj_set_style_bg_opa(obj, 90, LV_PART_MAIN | LV_STATE_USER_1 | LV_STATE_PRESSED);
+  for (lv_event_code_t code : {LV_EVENT_PRESSED, LV_EVENT_LONG_PRESSED, LV_EVENT_LONG_PRESSED_REPEAT,
+                               LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST})
+    lv_obj_add_event_cb(obj, on_hold, code, nullptr);
+}
+
+// A clear pane over the slider takes the finger: a scroll passes through it to the list until the hold arms it.
+static int32_t s_drag_x = 0, s_drag_value = 0;
+
+static int32_t finger_x() {
+  lv_point_t point;
+  lv_indev_get_point(lv_indev_active(), &point);
+  return point.x;
+}
+
+static constexpr int32_t GROW = 6;
+
+// Armed, the line stands out: thicker, in the accent, with its knob.
+static void highlight(lv_obj_t *slider, bool on) {
+  const int32_t grow = on ? GROW : -GROW;
+  lv_obj_set_y(slider, lv_obj_get_y_aligned(slider) - grow / 2);
+  lv_obj_set_height(slider, lv_obj_get_height(slider) + grow);
+  if (on)
+    lv_obj_add_state(slider, LV_STATE_USER_1);
+  else
+    lv_obj_remove_state(slider, LV_STATE_USER_1);
+}
+
+static void on_slider_hold(lv_event_t *e) {
+  lv_obj_t *grip = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
+  lv_obj_t *slider = static_cast<lv_obj_t *>(lv_event_get_user_data(e));
+  const bool armed = lv_obj_has_state(slider, LV_STATE_USER_1);
+  switch (lv_event_get_code(e)) {
+    case LV_EVENT_LONG_PRESSED:
+      if (scrolling()) return;
+      s_drag_x = finger_x();
+      s_drag_value = lv_slider_get_value(slider);
+      highlight(slider, true);  // it can be dragged now
+      lv_obj_remove_flag(grip, LV_OBJ_FLAG_SCROLL_CHAIN);
+      lv_obj_send_event(slider, LV_EVENT_VALUE_CHANGED, nullptr);
+      break;
+    case LV_EVENT_PRESSING: {
+      if (!armed) return;
+      const int32_t range = lv_slider_get_max_value(slider) - lv_slider_get_min_value(slider);
+      const int32_t before = lv_slider_get_value(slider);
+      lv_slider_set_value(slider, s_drag_value + (finger_x() - s_drag_x) * range / lv_obj_get_width(slider),
+                          LV_ANIM_OFF);
+      if (lv_slider_get_value(slider) != before) lv_obj_send_event(slider, LV_EVENT_VALUE_CHANGED, nullptr);
+      break;
+    }
+    case LV_EVENT_RELEASED:
+    case LV_EVENT_PRESS_LOST:
+      if (!armed) return;
+      highlight(slider, false);
+      lv_obj_add_flag(grip, LV_OBJ_FLAG_SCROLL_CHAIN);
+      lv_obj_send_event(slider, LV_EVENT_RELEASED, nullptr);
+      break;
+    default:
+      break;
+  }
+}
+
+void require_hold_slider(lv_obj_t *slider, int reach) {
+  lv_obj_remove_flag(slider, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_KNOB | LV_STATE_USER_1);
+  lv_obj_set_style_bg_opa(slider, 120, LV_PART_MAIN | LV_STATE_USER_1);
+  lv_obj_set_style_bg_color(slider, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR | LV_STATE_USER_1);
+  lv_obj_update_layout(slider);
+  lv_obj_t *grip = lv_obj_create(lv_obj_get_parent(slider));
+  lv_obj_remove_style_all(grip);
+  lv_obj_remove_flag(grip, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_size(grip, lv_obj_get_width(slider) + 2 * reach, lv_obj_get_height(slider) + 2 * reach);
+  lv_obj_set_pos(grip, lv_obj_get_x(slider) - reach, lv_obj_get_y(slider) - reach);
+  for (lv_event_code_t code : {LV_EVENT_LONG_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST})
+    lv_obj_add_event_cb(grip, on_slider_hold, code, slider);
+}
+
 void style_slider(lv_obj_t *s) {
   lv_obj_set_style_bg_opa(s, 36, LV_PART_MAIN);
   lv_obj_set_style_bg_color(s, lv_color_hex(COL_TEXT), LV_PART_MAIN);

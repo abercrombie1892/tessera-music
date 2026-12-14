@@ -159,6 +159,7 @@ static void on_row_held(lv_event_t *e) {
   const auto &lib = s_client->library();
   if (s_tab == 0 || i < 0 || i >= (int) lib.size()) return;
   touched();
+  cancel_hold();
   s_client->cmd_play_media(lib[i].uri, "add");
   s_note_until_ms = millis() + 2500;
   set_text(s_subtitle, "Hinten angehängt");
@@ -413,9 +414,11 @@ static void build_row(int i) {
   r.root = make_box(s_list, 0, i * G.row_step, G.list_w, ROW_H, 18);
   style_fill(r.root, COL_TEXT, G.flat ? 0 : 10 /* 4 % */);
   add_press_feedback(r.root, 36);
-  // flat: a held entry is added, so a tap has to be a short one
-  lv_obj_add_event_cb(r.root, on_row, G.flat ? LV_EVENT_SHORT_CLICKED : LV_EVENT_CLICKED, (void *) (intptr_t) i);
-  if (G.flat) lv_obj_add_event_cb(r.root, on_row_held, LV_EVENT_LONG_PRESSED, (void *) (intptr_t) i);
+  // hold and let go plays; flat: held on, a library entry goes to the end of the queue
+  require_hold(r.root);
+  lv_obj_add_event_cb(r.root, on_row, static_cast<lv_event_code_t>(chosen_event()), (void *) (intptr_t) i);
+  if (G.flat)
+    lv_obj_add_event_cb(r.root, on_row_held, static_cast<lv_event_code_t>(held_long_event()), (void *) (intptr_t) i);
 
   r.num = make_label(r.root, F.text17, COL_GRAY, 0, 0, 36);
   lv_obj_set_style_text_align(r.num, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);

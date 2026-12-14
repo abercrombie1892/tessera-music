@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+- A big Now playing tile is the cover itself: the room at the top with quieter and louder, the title, the keys and a
+  thin line of progress on it. A tap opens the player; small tiles stay as they were.
+- In the lists (tracks, playlists, speakers) an entry is chosen by holding it until it lights up and letting go, so
+  scrolling picks nothing. Held on for a second and a half, a library entry goes to the end of the queue.
+- A volume slider in the speaker list moves only after a hold: its line grows, then it follows the finger.
+
 ## 0.6.0
 - The 10-inch player has the look of the wall tablets: a flat layout, the cover running out into its blur.
 - On the 10-inch the queue, the playlists (with radio and favourites) and the speakers open beside the cover. A tap

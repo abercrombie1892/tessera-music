@@ -32,6 +32,16 @@ void style_selected(lv_obj_t *obj);
 void add_press_feedback(lv_obj_t *obj, uint8_t pressed_opa);
 void style_slider(lv_obj_t *s);
 
+// A list entry is chosen by holding it, so a finger that only scrolls picks nothing: chosen_event() is sent when it is
+// let go after a hold without a scroll, held_long_event() while it stays down well past that.
+uint32_t chosen_event();
+uint32_t held_long_event();
+void require_hold(lv_obj_t *obj);
+void cancel_hold();  // the hold was used up: letting go chooses nothing
+// The same for a slider in a list: it moves only after a hold, then by as far as the finger drags. It still sends its
+// own LV_EVENT_VALUE_CHANGED and LV_EVENT_RELEASED. Call it once the slider has its place and size.
+void require_hold_slider(lv_obj_t *slider, int reach);
+
 // Upper case for the kicker lines, umlauts included: toupper() only knows ASCII and left "KüCHE".
 std::string to_upper(std::string text);
 

@@ -250,6 +250,7 @@ static void build_row(Card &c, int i) {
   style_slider(c.vol);
   lv_obj_add_event_cb(c.vol, on_card_vol_changed, LV_EVENT_VALUE_CHANGED, (void *) (intptr_t) i);
   lv_obj_add_event_cb(c.vol, on_card_vol_released, LV_EVENT_RELEASED, (void *) (intptr_t) i);
+  require_hold_slider(c.vol, 14);
   c.vol_pct = make_label(c.root, F.text14, COL_TEXT, 562, mid - 9, 46);
   lv_obj_set_style_text_align(c.vol_pct, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
 
@@ -274,7 +275,8 @@ static void build_flat_row(lv_obj_t *list, int i) {
   c.root = make_box(list, 0, i * (G.card_h + G.gap), G.card_w, G.card_h, 14);
   style_fill(c.root, COL_TEXT, LV_OPA_TRANSP);
   add_press_feedback(c.root, 36);
-  lv_obj_add_event_cb(c.root, on_card_click, LV_EVENT_CLICKED, (void *) (intptr_t) i);
+  require_hold(c.root);
+  lv_obj_add_event_cb(c.root, on_card_click, static_cast<lv_event_code_t>(chosen_event()), (void *) (intptr_t) i);
   c.vol_icon = make_label(c.root, F.icon34, COL_TEXT, 8, 14);
   lv_label_set_text(c.vol_icon, "\U000F04C3");
   c.name = make_label(c.root, F.text26, COL_TEXT, 68, 2, G.card_w - 160);
@@ -289,10 +291,12 @@ static void build_flat_row(lv_obj_t *list, int i) {
   lv_obj_set_ext_click_area(c.vol, 14);
   lv_obj_add_event_cb(c.vol, on_card_vol_changed, LV_EVENT_VALUE_CHANGED, (void *) (intptr_t) i);
   lv_obj_add_event_cb(c.vol, on_card_vol_released, LV_EVENT_RELEASED, (void *) (intptr_t) i);
+  require_hold_slider(c.vol, 14);
   c.play = make_box(c.root, G.card_w - 52, 12, 40, 40, 20);
   lv_obj_set_ext_click_area(c.play, 14);
   c.play_icon = make_icon(c.play, F.icon28, GLYPH_CHECK, COL_FLAT_ON_LIGHT);
-  lv_obj_add_event_cb(c.play, on_check, LV_EVENT_CLICKED, (void *) (intptr_t) i);
+  require_hold(c.play);
+  lv_obj_add_event_cb(c.play, on_check, static_cast<lv_event_code_t>(chosen_event()), (void *) (intptr_t) i);
   lv_obj_add_flag(c.root, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -325,7 +329,8 @@ static void build_card(lv_obj_t *screen, int i) {
   c.root = make_box(screen, x, y, G.card_w, G.card_h, 20);
   style_glass(c.root);
   add_press_feedback(c.root, OPA_GLASS + 26);
-  lv_obj_add_event_cb(c.root, on_card_click, LV_EVENT_CLICKED, (void *) (intptr_t) i);
+  require_hold(c.root);
+  lv_obj_add_event_cb(c.root, on_card_click, static_cast<lv_event_code_t>(chosen_event()), (void *) (intptr_t) i);
 
   build_row(c, i);
   lv_obj_add_flag(c.root, LV_OBJ_FLAG_HIDDEN);
