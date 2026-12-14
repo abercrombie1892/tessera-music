@@ -25,6 +25,8 @@ LVGL, which `tools/check.py` refuses: a card has no `on_tap` of its own in plugi
   Guition 10.1-inch: now playing, the rooms, and the queue with the library.
 - In the lists an entry is chosen by holding it until it lights up, and a volume slider there moves only after a hold,
   so scrolling changes nothing.
+- To listen along, the key with the waves lists the rooms that play. A cover from a source outside the home network
+  (such as Amazon Music in the Sonos app) is not shown: the screen loads pictures from Music Assistant only.
 - The rooms on the dashboard: the input "Rooms on the dashboard", player names in order with commas; empty for all.
 - Music Assistant is asked often only while a tile of this plugin is on the glass.
 - Covers come from Music Assistant's image proxy and are decoded by the screen's JPEG hardware; a PNG or progressive

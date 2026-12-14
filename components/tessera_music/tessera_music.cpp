@@ -7,6 +7,7 @@
 #include "esphome/components/music_assistant/ma_skeleton.h"
 #include <vector>
 #include "esp_heap_caps.h"
+#include "esphome/core/log.h"
 
 // private LVGL header (misc/cache/instance/lv_image_cache.h), not in lvgl.h
 extern "C" void lv_image_cache_drop(const void *src);
@@ -135,7 +136,7 @@ static void paint_full(uint16_t *pixels, int w, int h, const lv_image_dsc_t *cov
     const int sx = (x + (big - w) / 2) * side / big, sy = (y + (big - h) / 2) * side / big;
     const uint16_t v = src[sy * stride + sx];
     const float fy = (float) y / std::max(1, h - 1);
-    const float shade = 1.0f - 0.35f * std::max(0.0f, 1.0f - fy / 0.25f) - 0.65f * std::max(0.0f, (fy - 0.55f) / 0.45f);
+    const float shade = 1.0f - 0.5f * std::max(0.0f, 1.0f - fy / 0.35f) - 0.65f * std::max(0.0f, (fy - 0.55f) / 0.45f);
     want[0] = ((v >> 11) & 0x1F) * (255.0f / 31) * shade;
     want[1] = ((v >> 5) & 0x3F) * (255.0f / 63) * shade;
     want[2] = (v & 0x1F) * (255.0f / 31) * shade;
@@ -166,7 +167,7 @@ class NowTile : public tessera::Tile {
     show_title_ = title != "off";
     title_font_ = title == "normal" ? Font::TITLE : Font::HEADLINE;
     // A big tile is the cover itself with a few words and keys on it; all the rest is one tap away on the player.
-    full_ = width_ >= ui::mm(60) && height_ >= ui::mm(50);
+    full_ = width_ >= ui::mm(55) && height_ >= ui::mm(35);
     if (full_) {
       create_full_(c.parent);
       return;
@@ -303,14 +304,6 @@ class NowTile : public tessera::Tile {
     lv_obj_set_user_data(open, reinterpret_cast<void *>(static_cast<intptr_t>(KEY_COVER)));
     lv_obj_add_event_cb(open, on_key_, LV_EVENT_CLICKED, this);
 
-    const lv_font_t *speaker = plugin_->icon_font(ui::mm(5));
-    lv_obj_t *mark = ui::label(parent, Font::ICON_SMALL, theme::INK);
-    if (speaker != nullptr) lv_obj_set_style_text_font(mark, speaker, 0);
-    lv_label_set_text(mark, GLYPH_SPEAKER);
-    lv_obj_set_pos(mark, 0, 0);
-    text_color(mark, 0xFFFFFF);
-    room_ = word_(parent, Font::BODY_LARGE, ui::mm(7), 0, width_ - ui::mm(7) - 2 * side - 2 * gap, 0xFFFFFF);
-
     quieter_ = sign_(parent, KEY_QUIETER, "-", width_ - 2 * side - gap, side);
     louder_ = sign_(parent, KEY_LOUDER, "+", width_ - side, side);
 
@@ -352,8 +345,7 @@ class NowTile : public tessera::Tile {
   lv_obj_t *sign_(lv_obj_t *parent, int code, const char *sign, int x, int side) {
     lv_obj_t *key = bare_(key_(parent, code, "", nullptr, x, 0, side, GLASS));
     lv_obj_t *label = glyph_of(key);
-    lv_obj_set_style_text_font(label, plugin_->text_font(34) != nullptr ? plugin_->text_font(34)
-                                                                        : lv_obj_get_style_text_font(room_, LV_PART_MAIN), 0);
+    if (plugin_->text_font(34) != nullptr) lv_obj_set_style_text_font(label, plugin_->text_font(34), 0);
     lv_obj_set_size(label, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_label_set_text(label, sign);
     lv_obj_center(label);
@@ -386,14 +378,28 @@ class NowTile : public tessera::Tile {
     const auto &now = ma->now_playing();
     const auto *player = ma->player(ma->selected_player());
     const bool playing = player != nullptr && player->playback_state == "playing";
-    ui::set_text(room_, player != nullptr ? printable(player->display_name, Font::BODY_LARGE) : "");
-    ui::set_text(title_, now.title.empty() ? plugin_->text("nothing") : printable(now.title, Font::HEADLINE));
-    ui::set_text(artist_, printable(now.artist, Font::BODY_LARGE));
+    // In a group this room plays the leader's track: show that one, and say whose it is.
+    const auto *lead = player != nullptr && !player->synced_to.empty()
+                           ? ma->player(ma->player_index(player->synced_to))
+                           : nullptr;
+    const std::string &title = lead != nullptr ? lead->title : now.title;
+    std::string artist = lead != nullptr ? lead->artist : now.artist;
+    if (lead != nullptr) artist = std::string(plugin_->text("with")) + " " + lead->display_name + " · " + artist;
+    ui::set_text(title_, title.empty() ? plugin_->text("nothing") : printable(title, Font::HEADLINE));
+    ui::set_text(artist_, printable(artist, Font::BODY_LARGE));
     ui::set_text(glyph_of(play_), ui::icon(playing ? ICON_PAUSE : ICON_PLAY));
-    const uint32_t duration = now.duration_s;
-    const uint32_t elapsed = std::min((uint32_t) ma->elapsed_now(), duration);
+    uint32_t duration = now.duration_s;
+    uint32_t elapsed = std::min((uint32_t) ma->elapsed_now(), duration);
+    if (lead != nullptr) {
+      duration = lead->duration_s;
+      const double age = lead->playback_state == "playing" && lead->elapsed_updated > 0 && tessera::epoch() != 0
+                             ? std::max(0.0, (double) tessera::epoch() - lead->elapsed_updated)
+                             : 0.0;
+      elapsed = std::min((uint32_t) (lead->elapsed_s + age), duration);
+    }
     lv_bar_set_value(progress_, duration ? (int) (1000ull * elapsed / duration) : 0, LV_ANIM_OFF);
-    plugin_->cover().request(now.image_url, std::max(lv_obj_get_width(card_), lv_obj_get_height(card_)));
+    plugin_->cover().request(lead != nullptr ? music_assistant::ma_cover_url(lead->image_url) : now.image_url,
+                             std::max(lv_obj_get_width(card_), lv_obj_get_height(card_)));
     const uint32_t tone = plugin_->cover().tone();
     if (tone != 0) tone_ = tone;
     paint_ground_();
@@ -929,11 +935,7 @@ void TesseraMusic::open_dashboard() {
     tessera::close_card();
     return;
   }
-  // The rooms screen chooses the room now: the tile's room stays chosen for a while, then the dashboard follows
-  // what plays, as it always did.
-  const int room = ma_->selected_player();
-  ma_->pin_player("");
-  if (room >= 0 && room < (int) ma_->player_count()) ma_->select_player_user(room);
+  // A tile with a room keeps the player on it (it never wanders to whatever else plays); one without follows the music.
   dashboard_open_ = true;
   seen();
   music_assistant::ma_ui::open(start_screen_);

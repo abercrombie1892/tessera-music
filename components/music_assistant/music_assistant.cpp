@@ -52,7 +52,7 @@ static JsonObject filter_base(JsonDocument &f) {
 
 static void add_player_keys(JsonObject p) {
     add_keys(p, {"player_id", "display_name", "name", "playback_state", "group_name", "active_queue_id",
-                 "provider", "volume_level", "volume_muted", "synced_to", "group_members", "elapsed_time",
+                 "provider", "volume_level", "volume_muted", "synced_to", "group_members", "can_group_with", "elapsed_time",
                  "elapsed_time_last_updated"});
     add_keys(p["current_media"].to<JsonObject>(), {"title", "artist", "album", "image_url", "duration"});
 }
@@ -418,6 +418,10 @@ static MAPlayer parse_player(JsonObjectConst po) {
         const char *mid = m | "";
         if (*mid) pl.group_members.push_back(mid);
     }
+    for (JsonVariantConst m : po["can_group_with"].as<JsonArrayConst>()) {
+        const char *mid = m | "";
+        if (*mid) pl.can_group_with.push_back(mid);
+    }
     JsonObjectConst cm = po["current_media"].as<JsonObjectConst>();
     pl.title = cm["title"] | "";
     pl.artist = cm["artist"] | "";
@@ -439,7 +443,10 @@ std::string ma_image_url(const std::string &url, int size) {
     } else {
         out += (out.find('?') == std::string::npos ? "?size=" : "&size=") + to_string(size);
     }
-    if (out.find("fmt=") == std::string::npos) out += "&fmt=jpg";  // HW JPEG decoder
+    // HW JPEG decoder: MA hands out station logos and the like as fmt=png
+    const size_t fmt = out.find("fmt=png");
+    if (fmt != std::string::npos) out.replace(fmt, 7, "fmt=jpg");
+    else if (out.find("fmt=") == std::string::npos) out += "&fmt=jpg";
     return out;
 }
 
@@ -1028,6 +1035,11 @@ void MusicAssistant::select_player(int idx) {
 void MusicAssistant::select_player_user(int idx) {
     select_player(idx);
     user_select_ms_ = millis();
+    // held on a room: the pick takes its place, until the tile holds its own again
+    if (!pinned_.empty() && !players_.empty()) {
+        pinned_ = players_[selected_player_].display_name;
+        std::transform(pinned_.begin(), pinned_.end(), pinned_.begin(), ::tolower);
+    }
     selected_seen_playing_ms_ = 0;
     // the dashboard follows the pick immediately, not on the next poll
     if (selected_id_ != players_[selected_player_].player_id) {

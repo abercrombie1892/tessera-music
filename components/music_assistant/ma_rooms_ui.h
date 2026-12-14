@@ -28,6 +28,8 @@ struct Hooks {
 void build(lv_obj_t *screen, MusicAssistant *client, const Fonts &fonts,
            artwork_image::ArtworkImage *const cover_dl[COVER_SLOTS], bool flat, bool square, Hooks hooks);
 void refresh();                      // player data changed or screen shown
+void set_playing_only(bool only);    // list just the rooms that play, to join one of them
+bool playing_only();
 void tick(const char *clock_text);   // 1 s while visible: clock + cover arrivals
 
 }  // namespace ma_rooms

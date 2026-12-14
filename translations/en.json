@@ -4,7 +4,8 @@
   },
   "screen": {
     "connecting": "Connecting to Music Assistant",
-    "nothing": "Nothing playing"
+    "nothing": "Nothing playing",
+    "with": "With"
   },
   "app": {
     "name": "Music Assistant",

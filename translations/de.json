@@ -4,7 +4,8 @@
   },
   "screen": {
     "connecting": "Verbinde mit Music Assistant",
-    "nothing": "Es läuft nichts"
+    "nothing": "Es läuft nichts",
+    "with": "Mit"
   },
   "app": {
     "name": "Music Assistant",

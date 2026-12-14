@@ -188,6 +188,7 @@ static const char *const GLYPH_STAR_OUTLINE = "\U000F04D2";
 static const char *const GLYPH_MORE = "\U000F01D8";
 static const char *const GLYPH_PLAYLISTS = "\U000F0CB8";
 static const char *const GLYPH_AIRPLAY = "\U000F001F";
+static const char *const GLYPH_LIVE = "\U000F0003";  // access-point
 static const char *const GLYPH_VOL_LOW = "\U000F057F";
 
 // A bare key: nothing but its glyph, a soft round light while pressed.
@@ -258,8 +259,10 @@ static void build_panel_controls(lv_obj_t *screen1, const Fonts &f, ma_ui::Handl
   s = screen1;  // the three views: always there
   h.library_btn = key(s, 692, 700, 128, 72);
   icon(h.library_btn, f.icon48, GLYPH_PLAYLISTS, COL_TEXT);
-  h.grid_btn = key(s, 928, 700, 128, 72);
+  h.grid_btn = key(s, 850, 700, 128, 72);
   icon(h.grid_btn, f.icon48, GLYPH_AIRPLAY, COL_TEXT);
+  h.live_btn = key(s, 1006, 700, 128, 72);
+  icon(h.live_btn, f.icon48, GLYPH_LIVE, COL_TEXT);
   h.queue_btn = key(s, 1164, 700, 128, 72);
   icon(h.queue_btn, f.icon48, GLYPH_LIBRARY, COL_TEXT);
 }
@@ -347,11 +350,13 @@ static void build_square_controls(lv_obj_t *screen1, const Fonts &f, ma_ui::Hand
   h.vol_up = key(s, 652, 576, 90, 80);
   icon(h.vol_up, f.icon48, GLYPH_VOL_HIGH, COL_MUTED);
 
-  h.library_btn = key(screen1, 140, 677, 140, 66);
+  h.library_btn = key(screen1, 90, 677, 140, 66);
   icon(h.library_btn, f.icon48, GLYPH_PLAYLISTS, COL_TEXT);
-  h.grid_btn = key(screen1, 360, 677, 140, 66);
+  h.grid_btn = key(screen1, 270, 677, 140, 66);
   icon(h.grid_btn, f.icon48, GLYPH_AIRPLAY, COL_TEXT);
-  h.queue_btn = key(screen1, 580, 677, 140, 66);
+  h.live_btn = key(screen1, 450, 677, 140, 66);
+  icon(h.live_btn, f.icon48, GLYPH_LIVE, COL_TEXT);
+  h.queue_btn = key(screen1, 630, 677, 140, 66);
   icon(h.queue_btn, f.icon48, GLYPH_LIBRARY, COL_TEXT);
 
   // the head of an open list: the little cover (ma_ui), the words and pause

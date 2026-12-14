@@ -84,12 +84,20 @@ static int proxy_size(int side) {
   return 1024;
 }
 
-static std::string sized_url(const std::string &url, int side) {
+static std::string with_size(const std::string &url, int side) {
   const size_t query = url.find("size=");
   const std::string size = std::to_string(proxy_size(side));
   if (query == std::string::npos) return url + (url.find('?') == std::string::npos ? "?size=" : "&size=") + size;
   const size_t end = url.find('&', query);
   return url.substr(0, query + 5) + size + (end == std::string::npos ? "" : url.substr(end));
+}
+
+// The proxy's size for that side, and always as JPEG (the hardware decodes nothing else).
+static std::string sized_url(const std::string &url, int side) {
+  std::string out = with_size(url, side);
+  const size_t fmt = out.find("fmt=png");
+  if (fmt != std::string::npos) out.replace(fmt, 7, "fmt=jpg");
+  return out;
 }
 
 void CoverLoader::request(const std::string &url, int side, bool keep) {

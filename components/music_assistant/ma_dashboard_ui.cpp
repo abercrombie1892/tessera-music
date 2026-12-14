@@ -190,7 +190,8 @@ static void show_screen(int screen, int tab = 0);
 // flat: the key of the open view is lit
 static void light_keys() {
   const bool list = s_screen == 3;
-  const std::pair<lv_obj_t *, bool> keys[] = {{H.grid_btn, s_screen == 2},
+  const std::pair<lv_obj_t *, bool> keys[] = {{H.grid_btn, s_screen == 2 && !ma_rooms::playing_only()},
+                                              {H.live_btn, s_screen == 2 && ma_rooms::playing_only()},
                                               {H.queue_btn, list && ma_queue::tab() == 0},
                                               {H.library_btn, list && ma_queue::tab() != 0}};
   for (const auto &key : keys)
@@ -228,7 +229,17 @@ static void toggle_screen(bool open, int screen, int tab = 0) {
   });
 }
 
-static void on_open_rooms(lv_event_t *) { toggle_screen(s_screen == 2, 2); }
+// Both room lists are screen 2: every speaker, or only those that play.
+static void toggle_rooms(bool playing_only) {
+  guard_and([playing_only]() {
+    const bool open = s_screen == 2 && ma_rooms::playing_only() == playing_only;
+    ma_rooms::set_playing_only(playing_only);
+    show_screen(H.flat && open ? 1 : 2);
+  });
+}
+
+static void on_open_rooms(lv_event_t *) { toggle_rooms(false); }
+static void on_open_live(lv_event_t *) { toggle_rooms(true); }
 static void on_open_queue(lv_event_t *) { toggle_screen(s_screen == 3 && ma_queue::tab() == 0, 3); }
 static void on_open_library(lv_event_t *) { toggle_screen(s_screen == 3 && ma_queue::tab() != 0, 3, 1); }
 
@@ -717,7 +728,7 @@ static void update_cover_() {
   // cover visible only when the buffer for the REQUESTED url is decoded and
   // no request is in flight — has_image() alone is already true for the 1x1
   // boot placeholder, which painted the column black (glass round 2)
-  const bool cover_ready = have && widgets::image_ready(H.cover_dl, s_cover_url);
+  const bool cover_ready = have && url == s_cover_url && widgets::image_ready(H.cover_dl, s_cover_url);
   // Bind the DECODED descriptor once per URL — the YAML src: binding keeps
   // pointing at the boot-time 1x1 descriptor forever (fork's media grid does
   // the same after download: button_grid_media.h)
@@ -1066,6 +1077,7 @@ void bind(MusicAssistant *client, const Handles &h,
   watch_touch_input();
   click(H.player_pill, on_open_rooms, nullptr);
   click(H.grid_btn, on_open_rooms, nullptr);
+  click(H.live_btn, on_open_live, nullptr);
   click(H.queue_btn, on_open_queue, nullptr);
   click(H.library_btn, on_open_library, nullptr);
 
@@ -1098,6 +1110,12 @@ void open(int screen) {
   lv_obj_clear_flag(H.dashboard, LV_OBJ_FLAG_HIDDEN);
   s_client->set_ui_active(true);  // fast polling + queue data from now on
   s_last_touch_ms = millis();
+  ma_rooms::set_playing_only(false);
+  // the backdrop left from last time may be another room's or an older track's: plain until the right one is painted
+  if (s_glow_rendered_url != ma_cover_url(s_client->now_playing().image_url)) {
+    s_glow_rendered_url.clear();
+    s_job.active = false;
+  }
   show_screen(screen);
   // populate immediately — otherwise labels/cover wait for the next data
   // revision (up to a poll interval of stale-looking emptiness)

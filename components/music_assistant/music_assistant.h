@@ -39,6 +39,7 @@ struct MAPlayer {
     std::string provider;         // "sonos" | "airplay" | ... (screen 2 filters)
     std::vector<std::string> group_members;  // player_ids incl. the leader, empty if solo
     std::string synced_to;        // leader's player_id when this player is a group member
+    std::vector<std::string> can_group_with;  // player_ids that may join this one
     int volume_level = -1;        // 0..100, -1 unknown
     bool muted = false;
     // current_media (verified probe 23.09., MA 2.10.4 / schema 65)

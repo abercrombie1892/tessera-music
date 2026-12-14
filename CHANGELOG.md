@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+- A new key at the foot of the player lists only the rooms that play, with what each plays: hold one to join it, hold
+  it again to leave. The speaker list stays as it was.
+- The player stays on the room of its tile. It no longer wanders to whatever else plays.
+- A tile in a group says whose music it plays. The speaker and the room's name are gone from its head.
+- The big tile now also covers the 4-inch's (from 35 mm high).
+- Station logos that Music Assistant hands out as PNG are shown, and opening the player no longer flashes the
+  backdrop of the track before.
+
 ## 0.6.1
 - A big Now playing tile is the cover itself: the room at the top with quieter and louder, the title, the keys and a
   thin line of progress on it. A tap opens the player; small tiles stay as they were.

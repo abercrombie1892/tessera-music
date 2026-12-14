@@ -40,12 +40,14 @@ static constexpr Geometry SQUARE{0, 52, 672, 82, 4, 1, MAX_CARDS,
 static Geometry G = COMPACT;
 static constexpr int CHIP_W = 96;
 static constexpr int ROW_COVER = 48, ROW_PLAY = 48;
+static constexpr int JOIN_W = 136, JOIN_H = 44;
 static constexpr uint32_t VOL_SEND_THROTTLE_MS = 250;
 
 struct Card {
   lv_obj_t *root = nullptr, *name = nullptr, *chip = nullptr, *chip_lbl = nullptr;
   lv_obj_t *cover = nullptr, *cover_ph = nullptr, *title = nullptr;
   lv_obj_t *play = nullptr, *play_icon = nullptr;
+  lv_obj_t *join = nullptr, *join_lbl = nullptr;
   lv_obj_t *vol_icon = nullptr, *vol = nullptr, *vol_pct = nullptr;
   std::string cover_url;
   int cover_slot = -1;
@@ -73,7 +75,8 @@ static std::string s_slot_url[COVER_SLOTS];
 static Card s_cards[MAX_CARDS];
 static lv_obj_t *s_clock = nullptr, *s_bar_dot = nullptr, *s_bar_text = nullptr;
 static lv_obj_t *s_dissolve_btn = nullptr, *s_edit_btn = nullptr, *s_edit_lbl = nullptr;
-static bool s_built = false, s_edit_mode = false;
+static bool s_built = false, s_edit_mode = false, s_playing_only = false;
+static lv_obj_t *s_heading = nullptr, *s_nothing = nullptr;
 
 // ── group model ─────────────────────────────────────────────────────────────
 
@@ -123,7 +126,26 @@ static void toggle_membership(const MAPlayer *p) {
     s_client->cmd_set_members(lead_id, {id}, {});
 }
 
+// Into that room's group, or out of it again: the chosen room is the one that moves.
+static void on_join(lv_event_t *e) {
+  const MAPlayer *other = s_client->player(card_index(e));
+  const MAPlayer *sel = selected_player();
+  if (other == nullptr || sel == nullptr) return;
+  touched();
+  const std::string other_id = other->player_id, sel_id = sel->player_id;
+  if (sel->synced_to == other_id) {
+    s_client->cmd_set_members(other_id, {}, {sel_id});
+    return;
+  }
+  s_client->cmd_set_members(other_id, {sel_id}, {});
+  if (s_hooks.go_back) s_hooks.go_back();
+}
+
 static void on_card_click(lv_event_t *e) {
+  if (s_playing_only) {
+    on_join(e);
+    return;
+  }
   const int i = card_index(e);
   const MAPlayer *p = s_client->player(i);
   if (p == nullptr) return;
@@ -297,17 +319,29 @@ static void build_flat_row(lv_obj_t *list, int i) {
   c.play_icon = make_icon(c.play, F.icon28, GLYPH_CHECK, COL_FLAT_ON_LIGHT);
   require_hold(c.play);
   lv_obj_add_event_cb(c.play, on_check, static_cast<lv_event_code_t>(chosen_event()), (void *) (intptr_t) i);
+  c.join = make_box(c.root, G.card_w - JOIN_W - 8, (G.card_h - JOIN_H) / 2, JOIN_W, JOIN_H, JOIN_H / 2);
+  style_fill(c.join, COL_TEXT, 41);
+  require_hold(c.join);
+  c.join_lbl = make_icon(c.join, F.text17, "", COL_TEXT);
+  lv_obj_add_event_cb(c.join, on_join, static_cast<lv_event_code_t>(chosen_event()), (void *) (intptr_t) i);
   lv_obj_add_flag(c.root, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void build_flat(lv_obj_t *screen) {
-  lv_label_set_text(make_label(screen, F.text30, COL_TEXT, 4, 0), "Lautsprecher");
+  s_heading = make_label(screen, F.text30, COL_TEXT, 4, 0);
+  s_nothing = make_label(screen, F.text20, COL_DIM, 4, G.grid_y + 12);
+  lv_label_set_text(s_nothing, "Sonst läuft gerade nirgends Musik");
   lv_obj_t *list = make_box(screen, 0, G.grid_y, G.card_w, G.list_h, 0);
   lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_scroll_dir(list, LV_DIR_VER);
   lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
   for (int i = 0; i < G.max_cards; i++) build_flat_row(list, i);
+}
+
+static void update_volume_slider(Card &c, const MAPlayer &p) {
+  if (c.dragging || p.volume_level < 0) return;
+  if (lv_slider_get_value(c.vol) != p.volume_level) lv_slider_set_value(c.vol, p.volume_level, LV_ANIM_OFF);
 }
 
 static void update_flat_row(int i, const MAPlayer &p, const MAPlayer *sel, const MAPlayer *lead) {
@@ -319,9 +353,37 @@ static void update_flat_row(int i, const MAPlayer &p, const MAPlayer *sel, const
   style_fill(c.play, COL_TEXT, member ? LV_OPA_COVER : LV_OPA_TRANSP);
   style_border(c.play, 2, COL_TEXT, member ? LV_OPA_COVER : 140);
   set_visible(c.play_icon, member);
-  if (c.dragging || p.volume_level < 0) return;
-  if (lv_slider_get_value(c.vol) != p.volume_level) lv_slider_set_value(c.vol, p.volume_level, LV_ANIM_OFF);
+  update_volume_slider(c, p);
 }
+
+// The list of the rooms that play: each says what, and this room joins it (or lets go of the one it is joined to).
+// Returns whether the row belongs there; `at` is its place in the list.
+static bool update_playing_row(int i, const MAPlayer &p, const MAPlayer *sel, int at) {
+  Card &c = s_cards[i];
+  const bool joined_here = sel != nullptr && sel->synced_to == p.player_id;
+  const bool offers = joined_here || (sel != nullptr && p.player_id != sel->player_id && p.synced_to.empty() &&
+                                      sel->synced_to.empty() && p.playback_state == "playing" &&
+                                      contains(p.can_group_with, sel->player_id));
+  set_visible(c.root, offers);
+  if (!offers) return false;
+  lv_obj_set_y(c.root, at * (G.card_h + G.gap));
+  std::string name = p.display_name;
+  if (!p.title.empty()) name += " · " + printable(p.title.c_str(), F.text26);
+  set_text(c.name, name.c_str());
+  lv_obj_set_style_text_color(c.name, lv_color_hex(COL_TEXT), LV_PART_MAIN);
+  set_visible(c.play, false);
+  set_visible(c.join, true);
+  set_text(c.join_lbl, joined_here ? "Trennen" : "Mithören");
+  return true;
+}
+
+static void set_row_width(Card &c, int w) {
+  lv_obj_set_width(c.name, w);
+  lv_obj_set_width(c.vol, w);
+}
+
+void set_playing_only(bool only) { s_playing_only = only; }
+bool playing_only() { return s_playing_only; }
 
 static void build_card(lv_obj_t *screen, int i) {
   Card &c = s_cards[i];
@@ -504,11 +566,22 @@ void refresh() {
   const MAPlayer *lead = leader_of(sel);
   int next_slot = 0;
   std::vector<std::string> groups;  // in the order their first room stands in the list
+  int listed = 0;
   for (int i = 0; i < G.max_cards; i++) {
     const MAPlayer *p = i < count ? s_client->player(i) : nullptr;
     set_visible(s_cards[i].root, p != nullptr);
     if (p == nullptr) continue;
+    if (G.flat && s_playing_only) {
+      set_row_width(s_cards[i], G.card_w - 68 - JOIN_W - 24);
+      if (update_playing_row(i, *p, sel, listed)) listed++;
+      update_volume_slider(s_cards[i], *p);
+      continue;
+    }
     if (G.flat) {
+      set_row_width(s_cards[i], G.card_w - 160);
+      lv_obj_set_y(s_cards[i].root, i * (G.card_h + G.gap));
+      set_visible(s_cards[i].join, false);
+      set_visible(s_cards[i].play, true);
       update_flat_row(i, *p, sel, lead);
       continue;
     }
@@ -522,7 +595,12 @@ void refresh() {
     }
     update_card(i, *p, sel, lead, has_media ? next_slot++ : -1, ring);
   }
-  if (!G.flat) update_bar(count, sel, lead);
+  if (G.flat) {
+    set_text(s_heading, s_playing_only ? "Läuft gerade" : "Lautsprecher");
+    set_visible(s_nothing, s_playing_only && listed == 0);
+  } else {
+    update_bar(count, sel, lead);
+  }
 }
 
 void tick(const char *clock_text) {
