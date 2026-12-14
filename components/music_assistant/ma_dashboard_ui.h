@@ -26,6 +26,21 @@ namespace ma_ui {
 struct Handles {
   bool flat = false;  // the 10-inch layout: bare keys, the cover painted into the backdrop
   lv_obj_t *cover_tap = nullptr;  // flat: a tap on the cover closes
+  lv_obj_t *main_box = nullptr;     // flat: title and controls, hidden while a list is open
+  lv_obj_t *menu = nullptr;         // flat: the three dots' menu
+  lv_obj_t *sheet_blur = nullptr;   // flat: lies over the cover while a list is open …
+  lv_obj_t *sheet_cover = nullptr;  // … with the cover as a card on it
+  // the 4-inch player: a head above the lists, volume keys and the volume over the whole glass
+  bool square = false;
+  lv_obj_t *sheet_head = nullptr;
+  lv_obj_t *sheet_title = nullptr;
+  lv_obj_t *sheet_artist = nullptr;
+  lv_obj_t *sheet_play = nullptr;
+  lv_obj_t *sheet_play_icon = nullptr;
+  lv_obj_t *vol_down = nullptr;
+  lv_obj_t *vol_up = nullptr;
+  lv_obj_t *vol_box = nullptr;
+  lv_obj_t *vol_room = nullptr;
   lv_obj_t *dashboard = nullptr;
   lv_obj_t *screen1 = nullptr;
   lv_obj_t *screen2 = nullptr;

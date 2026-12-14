@@ -14,6 +14,7 @@ using widgets::make_label;
 
 static constexpr lv_opa_t OPA_7 = 18, OPA_8 = 20, OPA_11 = 28, OPA_17 = 43;
 static constexpr uint32_t WHITE = 0xFFFFFF;
+static constexpr int SHEET_BLUR_W = 680;  // past the point where the sharp cover has faded out
 // glyphs of ma_dashboard.yaml
 static const char *const GLYPH_DOWN = "\U000F0140";
 static const char *const GLYPH_SPEAKER = "\U000F04C3";
@@ -204,15 +205,23 @@ static lv_obj_t *centred(lv_obj_t *label) {
   return label;
 }
 
+// `s` stays up with every view; `main_box` holds what a list replaces.
 static void build_panel_head(lv_obj_t *s, const Fonts &f, ma_ui::Handles &h) {
   h.back_btn = key(s, 640, 30, 160, 56);
   obj(h.back_btn, 40, 22, 80, 8, 4, WHITE, 180, false);
   h.cover_ph = make_box(s, 0, 0, 560, 800, 0);
   lv_obj_remove_flag(h.cover_ph, LV_OBJ_FLAG_CLICKABLE);
   icon(h.cover_ph, f.icon72, GLYPH_MUSIC, COL_MUTED);
+  h.sheet_blur = picture(s, 0, 0, 800, 0);
+  lv_obj_set_width(h.sheet_blur, SHEET_BLUR_W);
+  h.sheet_cover = picture(s, 77, 157, 486, 14);
+  lv_image_set_inner_align(h.sheet_cover, LV_IMAGE_ALIGN_CENTER);
+  lv_image_set_antialias(h.sheet_cover, true);
   h.cover_tap = make_box(s, 0, 0, 560, 800, 0);
   lv_obj_add_flag(h.cover_tap, LV_OBJ_FLAG_CLICKABLE);
 
+  h.main_box = screen(s, 1280, 800, false);
+  s = h.main_box;
   h.title = line(s, f.text44, COL_TEXT, 628, 120, 420, 56);
   lv_label_set_text(h.title, "—");
   h.artist = line(s, f.text30, COL_MUTED, 628, 232, 600, 38);
@@ -221,7 +230,8 @@ static void build_panel_head(lv_obj_t *s, const Fonts &f, ma_ui::Handles &h) {
   h.fav_icon = icon(h.fav_btn, f.icon48, GLYPH_STAR_OUTLINE, COL_TEXT);
 }
 
-static void build_panel_controls(lv_obj_t *s, const Fonts &f, ma_ui::Handles &h) {
+static void build_panel_controls(lv_obj_t *screen1, const Fonts &f, ma_ui::Handles &h) {
+  lv_obj_t *s = h.main_box;
   h.progress = lv_slider_create(s);
   lv_obj_set_pos(h.progress, 628, 322);
   lv_obj_set_size(h.progress, 600, 16);
@@ -245,6 +255,7 @@ static void build_panel_controls(lv_obj_t *s, const Fonts &f, ma_ui::Handles &h)
   lv_obj_set_size(h.vol, 496, 16);
   icon(key(s, 1210, 602, 56, 56), f.icon34, GLYPH_VOL_HIGH, COL_MUTED);
 
+  s = screen1;  // the three views: always there
   h.library_btn = key(s, 692, 700, 128, 72);
   icon(h.library_btn, f.icon48, GLYPH_PLAYLISTS, COL_TEXT);
   h.grid_btn = key(s, 928, 700, 128, 72);
@@ -269,12 +280,14 @@ static lv_obj_t *menu_row(lv_obj_t *menu, const Fonts &f, int y, const char *gly
 
 // The three dots: shuffle and repeat. Built last, so the menu lies over everything.
 static void build_panel_menu(lv_obj_t *s, const Fonts &f, ma_ui::Handles &h) {
-  lv_obj_t *more = key(s, 1184, 148, 72, 60);
+  s = h.main_box;
+  lv_obj_t *more = h.square ? key(s, 659, 423, 70, 70) : key(s, 1184, 148, 72, 60);
   icon(more, f.icon48, GLYPH_MORE, COL_TEXT);
-  lv_obj_t *menu = obj(s, 898, 190, 330, 160, 24, 0x282A34, 245, false);
+  lv_obj_t *menu = obj(s, h.square ? 364 : 898, h.square ? 224 : 190, 330, 160, 24, 0x282A34, 245, false);
   lv_obj_add_flag(menu, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_style_clip_corner(menu, true, 0);
   lv_obj_add_flag(menu, LV_OBJ_FLAG_HIDDEN);
+  h.menu = menu;
   h.shuffle_btn = menu_row(menu, f, 0, GLYPH_SHUFFLE, "Zufällig", &h.shuffle_icon);
   h.repeat_btn = menu_row(menu, f, 80, GLYPH_REPEAT_OFF, "Wiederholen", &h.repeat_icon);
   lv_obj_add_event_cb(
@@ -287,6 +300,82 @@ static void build_panel_menu(lv_obj_t *s, const Fonts &f, ma_ui::Handles &h) {
           lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
       },
       LV_EVENT_CLICKED, menu);
+}
+
+// ---- The 4-inch square (720 x 720): the cover fills the glass and fades out downwards, the controls lie on it.
+static void build_square_head(lv_obj_t *s, const Fonts &f, ma_ui::Handles &h) {
+  h.back_btn = key(s, 360, 22, 180, 44);
+  obj(h.back_btn, 40, 14, 100, 8, 4, WHITE, 180, false);
+  h.cover_ph = make_box(s, 0, 0, 720, 360, 0);
+  lv_obj_remove_flag(h.cover_ph, LV_OBJ_FLAG_CLICKABLE);
+  icon(h.cover_ph, f.icon72, GLYPH_MUSIC, COL_MUTED);
+  h.sheet_blur = picture(s, 0, 0, 720, 0);
+  h.sheet_cover = picture(s, 28, 38, 96, 12);
+  lv_image_set_inner_align(h.sheet_cover, LV_IMAGE_ALIGN_CENTER);
+  lv_image_set_antialias(h.sheet_cover, true);
+  h.cover_tap = make_box(s, 0, 48, 720, 300, 0);
+  lv_obj_add_flag(h.cover_tap, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_move_foreground(h.back_btn);
+
+  h.main_box = screen(s, 720, 720, false);
+  h.title = line(h.main_box, f.text44, COL_TEXT, 36, 368, 500, 56);
+  lv_label_set_text(h.title, "—");
+  h.artist = line(h.main_box, f.text26, COL_MUTED, 36, 430, 500, 34);
+  h.fav_btn = key(h.main_box, 581, 423, 70, 70);
+  h.fav_icon = icon(h.fav_btn, f.icon48, GLYPH_STAR_OUTLINE, COL_TEXT);
+}
+
+static void build_square_controls(lv_obj_t *screen1, const Fonts &f, ma_ui::Handles &h) {
+  lv_obj_t *s = h.main_box;
+  h.progress = lv_slider_create(s);
+  lv_obj_set_pos(h.progress, 36, 484);
+  lv_obj_set_size(h.progress, 648, 14);
+  h.time_cur = make_label(s, f.text17, COL_DIM, 36, 506);
+  lv_label_set_text(h.time_cur, "0:00");
+  h.player_name = centred(make_label(s, f.text17, COL_DIM, 210, 506, 300));
+  h.time_rem = make_label(s, f.text17, COL_DIM, 524, 506, 160);
+  lv_obj_set_style_text_align(h.time_rem, LV_TEXT_ALIGN_RIGHT, 0);
+
+  h.vol_down = key(s, 68, 576, 90, 80);
+  icon(h.vol_down, f.icon48, GLYPH_VOL_LOW, COL_MUTED);
+  h.prev_btn = key(s, 205, 576, 116, 90);
+  icon(h.prev_btn, f.icon72, GLYPH_REWIND, COL_TEXT);
+  h.play_btn = key(s, 360, 576, 130, 100);
+  h.play_icon = icon(h.play_btn, f.icon72, GLYPH_PLAY, COL_TEXT);
+  h.next_btn = key(s, 515, 576, 116, 90);
+  icon(h.next_btn, f.icon72, GLYPH_FORWARD, COL_TEXT);
+  h.vol_up = key(s, 652, 576, 90, 80);
+  icon(h.vol_up, f.icon48, GLYPH_VOL_HIGH, COL_MUTED);
+
+  h.library_btn = key(screen1, 140, 677, 140, 66);
+  icon(h.library_btn, f.icon48, GLYPH_PLAYLISTS, COL_TEXT);
+  h.grid_btn = key(screen1, 360, 677, 140, 66);
+  icon(h.grid_btn, f.icon48, GLYPH_AIRPLAY, COL_TEXT);
+  h.queue_btn = key(screen1, 580, 677, 140, 66);
+  icon(h.queue_btn, f.icon48, GLYPH_LIBRARY, COL_TEXT);
+
+  // the head of an open list: the little cover (ma_ui), the words and pause
+  h.sheet_head = screen(screen1, 720, 146, true);
+  h.sheet_title = line(h.sheet_head, f.text30, COL_TEXT, 144, 46, 440, 38);
+  h.sheet_artist = line(h.sheet_head, f.text20, COL_MUTED, 144, 90, 440, 28);
+  h.sheet_play = key(h.sheet_head, 650, 86, 90, 80);
+  h.sheet_play_icon = icon(h.sheet_play, f.icon48, GLYPH_PLAY, COL_TEXT);
+}
+
+// The volume over the whole glass; ma_ui shows it for a moment. Built last of all.
+static void build_square_volume(lv_obj_t *dashboard, const Fonts &f, ma_ui::Handles &h) {
+  h.vol_box = obj(dashboard, 0, 0, 720, 720, 0, 0x0C0916, 242, false);
+  lv_obj_add_flag(h.vol_box, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(h.vol_box, LV_OBJ_FLAG_HIDDEN);
+  h.vol_room = centred(make_label(h.vol_box, f.text34, COL_MUTED, 40, 96, 640));
+  h.vol_pct = centred(make_label(h.vol_box, f.big, COL_TEXT, 0, 168, 720));
+  h.vol = lv_slider_create(h.vol_box);
+  lv_obj_set_pos(h.vol, 60, 420);
+  lv_obj_set_size(h.vol, 600, 96);
+  // on top of the bar; labels take no touch, so the bar under them does
+  lv_label_set_text(make_label(h.vol_box, f.icon48, COL_GRAY, 88, 444), GLYPH_VOL_LOW);
+  lv_label_set_text(make_label(h.vol_box, f.icon48, COL_GRAY, 584, 444), GLYPH_VOL_HIGH);
+  lv_label_set_text(centred(make_label(h.vol_box, f.text20, COL_DIM, 40, 570, 640)), "Wischen oder Balken ziehen");
 }
 
 static void share_fonts(const Fonts &f, ma_ui::Handles &h) {
@@ -315,11 +404,17 @@ ma_ui::Handles build(lv_obj_t *parent, const Fonts &f, lv_obj_t *clock) {
   lv_obj_add_flag(h.glow_img, LV_OBJ_FLAG_HIDDEN);
 
   h.screen1 = screen(h.dashboard, w, ht, false);
-  h.flat = panel;
-  if (panel) {
+  h.square = !panel && f.text44 != nullptr && f.icon72 != nullptr && f.big != nullptr;
+  h.flat = panel || h.square;
+  if (h.flat) {
     lv_obj_set_parent(h.glow_img, h.screen1);  // the cover belongs to this screen only
-    build_panel_head(h.screen1, f, h);
-    build_panel_controls(h.screen1, f, h);
+    if (panel) {
+      build_panel_head(h.screen1, f, h);
+      build_panel_controls(h.screen1, f, h);
+    } else {
+      build_square_head(h.screen1, f, h);
+      build_square_controls(h.screen1, f, h);
+    }
     build_panel_menu(h.screen1, f, h);
   } else {
     build_topbar(h.screen1, f, h);
@@ -329,19 +424,25 @@ ma_ui::Handles build(lv_obj_t *parent, const Fonts &f, lv_obj_t *clock) {
   }
   h.screen2 = screen(h.dashboard, w, ht, true);
   h.screen3 = screen(h.dashboard, w, ht, true);
+  if (h.flat)  // rooms and lists take the controls' place, the three keys below stay
+    for (lv_obj_t *column : {h.screen2, h.screen3}) {
+      lv_obj_set_pos(column, h.square ? 24 : 628, h.square ? 146 : 56);
+      lv_obj_set_size(column, h.square ? 672 : 620, h.square ? 490 : 596);
+    }
+  if (h.square) build_square_volume(h.dashboard, f, h);
 
   h.clock_src = clock;
-  h.title_font_small = panel ? nullptr : f.text26;
+  h.title_font_small = h.flat ? nullptr : f.text26;
   share_fonts(f, h);
 
   // The covers: the big one, the next-up tiles, the room cards and the queue's thumbnails, at the sizes each layout
   // draws them (the panel's from its device.yaml, the 4-inch's from ma_dashboard.yaml).
-  h.cover_dl = new artwork_image::ArtworkImage(panel ? 512 : 320);
+  h.cover_dl = new artwork_image::ArtworkImage(h.flat ? 512 : 320);
   for (auto &dl : h.tile_dl) dl = nullptr;
-  for (int i = 0; i < (panel ? 0 : 2); i++) h.tile_dl[i] = new artwork_image::ArtworkImage(44);
+  for (int i = 0; i < (h.flat ? 0 : 2); i++) h.tile_dl[i] = new artwork_image::ArtworkImage(44);
   for (auto &dl : h.card_dl) dl = new artwork_image::ArtworkImage(panel ? 56 : 48);
   for (int i = 0; i < ma_queue::THUMB_SLOTS; i++)
-    h.row_dl[i] = panel || i < 4 ? new artwork_image::ArtworkImage(panel ? 52 : 44) : nullptr;
+    h.row_dl[i] = h.flat || i < 4 ? new artwork_image::ArtworkImage(h.flat ? 64 : 44) : nullptr;
   return h;
 }
 

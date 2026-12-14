@@ -18,28 +18,34 @@ using namespace widgets;
 
 static const char *const TAG = "ma_queue";
 
-static constexpr int COL_X = 48, COL_W = 360, COVER_Y = 104;
-// Panel (1280x800): now-playing column left of the list. Compact (720x720):
-// full-width tabs and list, no column (the playing row is highlighted).
+// 720x720: full-width tabs and list. Flat: inside the 10-inch player. The playing row is highlighted in both.
 struct Geometry {
-  bool compact;
   int list_x, list_y, list_w, list_h, row_h, row_step, thumb;
   int thumb_x, text_x, text_w;
   int seg_x, seg_y, seg_w, seg_h;
   int back_x, back_y, back_size, title_x, title_w, clock_x;
   int scrub_x, scrub_w;  // the strip right of the list that slides through it
+  bool flat = false;     // inside a player: pills and a headline instead of the topbar
+  bool square = false;   // the 4-inch player: headline and pills share one line
 };
-static constexpr Geometry PANEL{false, 440, 104, 760, 664, 72, 78, 52,
-                                66, 134, 510,
-                                440, 24, 600, 56,
-                                COL_X, 24, 56, 118, 290, 1056,
-                                1212, 48};
-static constexpr Geometry COMPACT{true, 20, 156, 632, 548, 64, 70, 44,
+static constexpr Geometry COMPACT{20, 156, 632, 548, 64, 70, 44,
                                   54, 112, 420,
                                   20, 88, 680, 52,
                                   20, 20, 52, 86, 380, 500,
                                   662, 44};
-static Geometry G = PANEL;
+// 620 x 596, right of the player's cover
+static constexpr Geometry FLAT{0, 122, 560, 474, 80, 84, 64,
+                               4, 84, 386,
+                               0, 0, 560, 56,
+                               0, 0, 0, 0, 560, 0,
+                               572, 48, true};
+// 672 x 490, between the 4-inch player's head and its keys
+static constexpr Geometry SQUARE{0, 62, 620, 428, 80, 84, 64,
+                                 4, 84, 446,
+                                 0, 0, 672, 52,
+                                 0, 0, 0, 0, 480, 0,
+                                 624, 48, true, true};
+static Geometry G = COMPACT;
 // queue: up to MAX_QUEUE_ROWS; library lists: two pages (rows live in PSRAM)
 static constexpr int MAX_ROWS = 2 * MusicAssistant::LIBRARY_PAGE;
 static constexpr int PAGE = 20;
@@ -77,7 +83,6 @@ static constexpr uint32_t FETCH_TIMEOUT_MS = 10000;
 static MusicAssistant *s_client = nullptr;
 static Fonts F;
 static Hooks s_hooks;
-static artwork_image::ArtworkImage *s_cover_dl = nullptr;
 static artwork_image::ArtworkImage *s_thumb_dl[THUMB_SLOTS] = {};
 static Thumb s_cache[CACHE_SIZE];
 static std::string s_fetch_url[THUMB_SLOTS];  // URL each downloader is fetching ("" = idle)
@@ -92,15 +97,15 @@ static int s_tab = 0;  // 0 = queue, 1..3 = library lists
 static const char *const TABS[] = {"Warteschlange", "Playlists", "Radio", "Favoriten"};
 static const MALibrary TAB_LIBRARY[] = {MALibrary::PLAYLISTS, MALibrary::PLAYLISTS, MALibrary::RADIOS,
                                         MALibrary::FAVORITES};
-static lv_obj_t *s_cover = nullptr, *s_cover_ph = nullptr, *s_title = nullptr, *s_artist = nullptr;
-static lv_obj_t *s_progress = nullptr, *s_time_cur = nullptr, *s_time_rem = nullptr;
-static lv_obj_t *s_play_icon = nullptr;
-static std::string s_cover_bound_url;
 static bool s_built = false;
 // Thumbnails have their own 100 ms pacing (the 1 s refresh would make one
 // decode at a time crawl) and start only after a list redraw has settled.
 static lv_timer_t *s_thumb_timer = nullptr;
 static uint32_t s_thumbs_not_before_ms = 0;
+// flat: shuffle and repeat above the queue, the library tabs above the lists
+static lv_obj_t *s_queue_pills = nullptr, *s_library_pills = nullptr;
+static lv_obj_t *s_shuffle = nullptr, *s_repeat = nullptr, *s_shuffle_icon = nullptr, *s_repeat_icon = nullptr;
+static uint32_t s_note_until_ms = 0;
 static constexpr uint32_t THUMB_SETTLE_MS = 300;
 
 static std::string fmt_mmss(uint32_t s) {
@@ -115,20 +120,18 @@ static void touched() {
 
 // ── events ──────────────────────────────────────────────────────────────────
 
-static void on_back(lv_event_t *) {
-  touched();
+void leave() {
+  if (!s_built) return;
   s_client->set_queue_limit(PAGE);  // big pages only while the list is open
   s_client->clear_library();
-  if (s_hooks.go_back) s_hooks.go_back();
 }
 
-static void on_transport(lv_event_t *e) {
+int tab() { return s_tab; }
+
+static void on_back(lv_event_t *) {
   touched();
-  switch ((int) (intptr_t) lv_event_get_user_data(e)) {
-    case 0: s_client->cmd_previous(); break;
-    case 1: s_client->cmd_play_pause(); break;
-    default: s_client->cmd_next(); break;
-  }
+  leave();
+  if (s_hooks.go_back) s_hooks.go_back();
 }
 
 static void select_tab(int tab);
@@ -142,7 +145,23 @@ static void play_library_row(int i) {
   ESP_LOGI(TAG, "play %s: %s", item.media_type.c_str(), item.name.c_str());
   // a single track joins the current queue; lists and stations replace it
   s_client->cmd_play_media(item.uri, item.media_type == "track" ? "play" : "replace");
-  select_tab(0);  // show what is playing now
+  if (!G.flat) {
+    select_tab(0);  // show what is playing now
+    return;
+  }
+  leave();  // the player shows what is playing now
+  if (s_hooks.go_back) s_hooks.go_back();
+}
+
+// flat: holding a list entry adds it to the end of the queue
+static void on_row_held(lv_event_t *e) {
+  const int i = (int) (intptr_t) lv_event_get_user_data(e);
+  const auto &lib = s_client->library();
+  if (s_tab == 0 || i < 0 || i >= (int) lib.size()) return;
+  touched();
+  s_client->cmd_play_media(lib[i].uri, "add");
+  s_note_until_ms = millis() + 2500;
+  set_text(s_subtitle, "Hinten angehängt");
 }
 
 static void on_row(lv_event_t *e) {
@@ -244,8 +263,10 @@ static void on_scrub(lv_event_t *e) {
   if (rows == 0) return;
   const int row = std::min(rows - 1, (int) (lv_obj_get_scroll_y(s_list) / G.row_step));
   set_text(s_bubble_lbl, row_mark(row).c_str());
+  lv_area_t parent;
+  lv_obj_get_coords(lv_obj_get_parent(s_bubble), &parent);
   lv_obj_set_pos(s_bubble, G.scrub_x - BUBBLE - 16,
-                 std::clamp((int) at.y - BUBBLE / 2, G.list_y, G.list_y + G.list_h - BUBBLE));
+                 std::clamp((int) (at.y - parent.y1) - BUBBLE / 2, G.list_y, G.list_y + G.list_h - BUBBLE));
   set_visible(s_bubble, true);
   // at the foot: the next page of the list
   if (f > 0.97f && s_tab != 0 && s_client->library_has_more() && !s_client->library_loading() && rows < MAX_ROWS)
@@ -271,9 +292,9 @@ static void build_scrub(lv_obj_t *screen) {
   set_visible(s_scrub, false);
 
   s_bubble = make_box(screen, 0, 0, BUBBLE, BUBBLE, BUBBLE / 2);
-  style_fill(s_bubble, COL_ACCENT, LV_OPA_COVER);
+  style_fill(s_bubble, G.flat ? COL_TEXT : COL_ACCENT, LV_OPA_COVER);
   lv_obj_remove_flag(s_bubble, LV_OBJ_FLAG_CLICKABLE);
-  s_bubble_lbl = make_icon(s_bubble, F.text30, "", COL_ON_ACCENT);
+  s_bubble_lbl = make_icon(s_bubble, F.text30, "", G.flat ? COL_FLAT_ON_LIGHT : COL_ON_ACCENT);
   set_visible(s_bubble, false);
 }
 
@@ -313,74 +334,96 @@ static void build_topbar(lv_obj_t *screen) {
     lv_obj_add_event_cb(s_tabs[i], on_tab, LV_EVENT_CLICKED, (void *) (intptr_t) i);
   }
 
-  s_clock = make_label(screen, F.text30, COL_TEXT, G.clock_x, G.back_y + 8, G.compact ? 200 : 176);
+  s_clock = make_label(screen, F.text30, COL_TEXT, G.clock_x, G.back_y + 8, 200);
   lv_obj_set_style_text_align(s_clock, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
 }
 
-static lv_obj_t *make_round_button(lv_obj_t *screen, int x, int y, int size, int action) {
-  lv_obj_t *btn = make_box(screen, x, y, size, size, size / 2);
-  lv_obj_add_event_cb(btn, on_transport, LV_EVENT_CLICKED, (void *) (intptr_t) action);
-  return btn;
+// ── flat: pills and headline ────────────────────────────────────────────────
+
+static void style_pill(lv_obj_t *pill, lv_obj_t *label, bool on) {
+  style_fill(pill, COL_TEXT, on ? 140 : 41);
+  lv_obj_set_style_text_color(label, lv_color_hex(on ? COL_FLAT_ON_LIGHT : COL_TEXT), LV_PART_MAIN);
 }
 
-static void build_now_playing(lv_obj_t *screen) {
-  s_cover_ph = make_box(screen, COL_X, COVER_Y, COL_W, COL_W, 28);
-  style_glass(s_cover_ph);
-  make_icon(s_cover_ph, F.icon34, GLYPH_MUSIC, COL_DIM);
-  // shares screen 1's 480 px decode, drawn at 75 %
-  s_cover = lv_image_create(screen);
-  lv_obj_set_pos(s_cover, COL_X, COVER_Y);
-  lv_obj_set_size(s_cover, COL_W, COL_W);
-  lv_image_set_inner_align(s_cover, LV_IMAGE_ALIGN_CENTER);
-  lv_image_set_antialias(s_cover, true);
-  lv_obj_set_style_radius(s_cover, 28, LV_PART_MAIN);
-  lv_obj_set_style_clip_corner(s_cover, true, LV_PART_MAIN);
-  lv_obj_add_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
+static void on_shuffle(lv_event_t *) {
+  touched();
+  s_client->cmd_shuffle(!s_client->now_playing().shuffle);
+}
 
-  s_title = make_label(screen, F.text26, COL_TEXT, COL_X, 482, COL_W);
-  s_artist = make_label(screen, F.text20, COL_TEXT2, COL_X, 518, COL_W);
+static void on_repeat(lv_event_t *) {
+  touched();
+  const std::string &mode = s_client->now_playing().repeat;
+  s_client->cmd_repeat(mode == "off" ? "all" : (mode == "all" ? "one" : "off"));
+}
 
-  s_progress = lv_slider_create(screen);
-  lv_obj_set_pos(s_progress, COL_X, 562);
-  lv_obj_set_size(s_progress, COL_W, 6);
-  lv_slider_set_range(s_progress, 0, 1000);
-  style_slider(s_progress);
-  lv_obj_set_style_bg_color(s_progress, lv_color_hex(COL_TEXT), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_opa(s_progress, LV_OPA_TRANSP, LV_PART_KNOB);
-  lv_obj_remove_flag(s_progress, LV_OBJ_FLAG_CLICKABLE);  // display only; seek lives on screen 1
-  s_time_cur = make_label(screen, F.text14, COL_DIM, COL_X, 576, 120);
-  s_time_rem = make_label(screen, F.text14, COL_DIM, COL_X + COL_W - 120, 576, 120);
-  lv_obj_set_style_text_align(s_time_rem, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+static lv_obj_t *make_pill_row(lv_obj_t *screen) {
+  lv_obj_t *row = make_box(screen, 0, 0, G.seg_w, G.seg_h, 0);
+  lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
+  return row;
+}
 
-  // compact transport 72 / 104 / 72, centred under the cover
-  const int center = COL_X + COL_W / 2, y = 616;
-  lv_obj_t *prev = make_round_button(screen, center - 52 - 28 - 72, y + 16, 72, 0);
-  style_glass(prev);
-  add_press_feedback(prev, OPA_GLASS + 26);
-  make_icon(prev, F.icon34, "\U000F04AE", COL_TEXT);
-  lv_obj_t *play = make_round_button(screen, center - 52, y, 104, 1);
-  style_fill(play, COL_ACCENT, LV_OPA_COVER);
-  lv_obj_set_style_bg_opa(play, 217 /* 85 % */, LV_PART_MAIN | LV_STATE_PRESSED);
-  s_play_icon = make_icon(play, F.icon34, GLYPH_PLAY, COL_ON_ACCENT);
-  lv_obj_t *next = make_round_button(screen, center + 52 + 28, y + 16, 72, 2);
-  style_glass(next);
-  add_press_feedback(next, OPA_GLASS + 26);
-  make_icon(next, F.icon34, "\U000F04AD", COL_TEXT);
+static lv_obj_t *make_pill(lv_obj_t *row, int x, int w, lv_event_cb_t cb, int data) {
+  lv_obj_t *pill = make_box(row, x, 0, w, G.seg_h, G.seg_h / 2);
+  lv_obj_add_event_cb(pill, cb, LV_EVENT_CLICKED, (void *) (intptr_t) data);
+  return pill;
+}
+
+static void build_flat_top(lv_obj_t *screen) {
+  constexpr int GAP = 12;
+  s_queue_pills = make_pill_row(screen);
+  const int half = G.square ? 78 : (G.seg_w - GAP) / 2;
+  if (G.square) {
+    lv_obj_set_width(s_queue_pills, 2 * half + GAP);
+    lv_obj_set_x(s_queue_pills, G.seg_w - 2 * half - GAP);
+  }
+  s_shuffle = make_pill(s_queue_pills, 0, half, on_shuffle, 0);
+  s_shuffle_icon = make_icon(s_shuffle, F.icon34, "\U000F049F", COL_TEXT);
+  s_repeat = make_pill(s_queue_pills, half + GAP, half, on_repeat, 0);
+  s_repeat_icon = make_icon(s_repeat, F.icon34, "\U000F0457", COL_TEXT);
+  s_library_pills = make_pill_row(screen);
+  const int third = (G.seg_w - 2 * GAP) / 3;
+  for (int i = 1; i < 4; i++) {
+    s_tabs[i] = make_pill(s_library_pills, (i - 1) * (third + GAP), third, on_tab, i);
+    s_tab_lbl[i] = make_icon(s_tabs[i], F.text20, TABS[i], COL_TEXT);
+  }
+  s_subtitle = make_label(screen, F.text30, COL_TEXT, 4, G.square ? 8 : 72, G.title_w - 4);
+}
+
+static void update_flat_top() {
+  const MANowPlaying &np = s_client->now_playing();
+  style_pill(s_shuffle, s_shuffle_icon, np.shuffle);
+  set_text(s_repeat_icon, np.repeat == "one" ? "\U000F0458" : (np.repeat == "all" ? "\U000F0456" : "\U000F0457"));
+  style_pill(s_repeat, s_repeat_icon, np.repeat != "off" && !np.repeat.empty());
+  const bool noting = millis() < s_note_until_ms;
+  if (G.square) {  // the library's pills lie where the headline is: they make room for the note
+    set_visible(s_library_pills, s_tab != 0 && !noting);
+    set_visible(s_subtitle, s_tab == 0 || noting);
+  }
+  if (noting) return;
+  std::string head = s_tab == 0 ? "Warteliste" : TABS[s_tab];
+  const int total = s_client->queue_total_items();
+  if (s_tab == 0 && total > 0)
+    head += " · " + to_string((int) s_client->queue_current_index() + 1) + " von " + to_string(total);
+  set_text(s_subtitle, head.c_str());
 }
 
 static void build_row(int i) {
   Row &r = s_rows[i];
   const int ROW_H = G.row_h, THUMB = G.thumb;
-  r.root = make_box(s_list, 0, i * G.row_step, G.list_w, ROW_H, G.compact ? 18 : 20);
-  style_fill(r.root, COL_TEXT, 10 /* 4 % */);
+  r.root = make_box(s_list, 0, i * G.row_step, G.list_w, ROW_H, 18);
+  style_fill(r.root, COL_TEXT, G.flat ? 0 : 10 /* 4 % */);
   add_press_feedback(r.root, 36);
-  lv_obj_add_event_cb(r.root, on_row, LV_EVENT_CLICKED, (void *) (intptr_t) i);
+  // flat: a held entry is added, so a tap has to be a short one
+  lv_obj_add_event_cb(r.root, on_row, G.flat ? LV_EVENT_SHORT_CLICKED : LV_EVENT_CLICKED, (void *) (intptr_t) i);
+  if (G.flat) lv_obj_add_event_cb(r.root, on_row_held, LV_EVENT_LONG_PRESSED, (void *) (intptr_t) i);
 
-  r.num = make_label(r.root, F.text17, COL_GRAY, 0, 0, G.compact ? 36 : 44);
+  r.num = make_label(r.root, F.text17, COL_GRAY, 0, 0, 36);
   lv_obj_set_style_text_align(r.num, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-  lv_obj_align(r.num, LV_ALIGN_LEFT_MID, G.compact ? 10 : 12, 0);
+  lv_obj_align(r.num, LV_ALIGN_LEFT_MID, 10, 0);
 
-  const int thumb_radius = G.compact ? 10 : 12;
+  if (G.flat) set_visible(r.num, false);
+
+  const int thumb_radius = G.flat ? 6 : 10;
   r.cover_ph = make_box(r.root, G.thumb_x, (ROW_H - THUMB) / 2, THUMB, THUMB, thumb_radius);
   style_glass(r.cover_ph);
   make_icon(r.cover_ph, F.icon24, GLYPH_MUSIC, COL_DIM);
@@ -392,12 +435,12 @@ static void build_row(int i) {
   lv_obj_remove_flag(r.cover, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(r.cover, LV_OBJ_FLAG_HIDDEN);
 
-  const int title_y = G.compact ? 7 : 12, artist_y = G.compact ? 38 : 42;  // compact: room for the larger fonts
-  r.title = make_label(r.root, F.text20, COL_TEXT, G.text_x, title_y, G.text_w);
-  r.artist = make_label(r.root, F.text14, COL_DIM, G.text_x, artist_y, G.text_w);
-  r.dur = make_label(r.root, F.text17, COL_DIM, 0, 0, G.compact ? 60 : 80);
+  const int title_y = G.flat ? 8 : 7, artist_y = G.flat ? 47 : 38;  // room for the larger fonts
+  r.title = make_label(r.root, G.flat ? F.text26 : F.text20, COL_TEXT, G.text_x, title_y, G.text_w);
+  r.artist = make_label(r.root, G.flat ? F.text17 : F.text14, COL_DIM, G.text_x, artist_y, G.text_w);
+  r.dur = make_label(r.root, F.text17, COL_DIM, 0, 0, G.flat ? 80 : 60);
   lv_obj_set_style_text_align(r.dur, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-  lv_obj_align(r.dur, LV_ALIGN_RIGHT_MID, G.compact ? -20 : -22, 0);
+  lv_obj_align(r.dur, LV_ALIGN_RIGHT_MID, G.flat ? -22 : -20, 0);
 }
 
 static void build_list(lv_obj_t *screen) {
@@ -410,26 +453,30 @@ static void build_list(lv_obj_t *screen) {
   lv_obj_add_event_cb(s_list, on_list_scroll, LV_EVENT_SCROLL, nullptr);
 
   s_more = make_box(s_list, 0, 0, G.list_w, G.row_h, 20);
-  style_glass(s_more);
-  add_press_feedback(s_more, OPA_GLASS + 26);
+  if (G.flat)
+    style_fill(s_more, COL_TEXT, 41);
+  else
+    style_glass(s_more);
+  add_press_feedback(s_more, OPA_GLASS + 62);
   s_more_lbl = make_icon(s_more, F.text17, "", COL_TEXT);
   lv_obj_add_event_cb(s_more, on_more, LV_EVENT_CLICKED, nullptr);
   lv_obj_add_flag(s_more, LV_OBJ_FLAG_HIDDEN);
 }
 
 void build(lv_obj_t *screen, MusicAssistant *client, const widgets::Fonts &fonts,
-           artwork_image::ArtworkImage *cover_dl, artwork_image::ArtworkImage *const thumb_dl[THUMB_SLOTS],
-           bool compact, Hooks hooks) {
+           artwork_image::ArtworkImage *const thumb_dl[THUMB_SLOTS], bool flat, bool square, Hooks hooks) {
   if (screen == nullptr || client == nullptr) return;
-  G = compact ? COMPACT : PANEL;
+  G = flat ? (square ? SQUARE : FLAT) : COMPACT;
   s_client = client;
   F = fonts;
   s_hooks = std::move(hooks);
-  s_cover_dl = cover_dl;
   for (int i = 0; i < THUMB_SLOTS; i++) s_thumb_dl[i] = thumb_dl[i];
   lv_obj_clean(screen);  // drop the YAML placeholder
-  build_topbar(screen);
-  if (!G.compact) build_now_playing(screen);
+  if (G.flat) {
+    build_flat_top(screen);
+  } else {
+    build_topbar(screen);
+  }
   build_list(screen);
   build_scrub(screen);
   s_thumb_timer = lv_timer_create(thumb_timer_cb, 100, nullptr);
@@ -440,51 +487,28 @@ void build(lv_obj_t *screen, MusicAssistant *client, const widgets::Fonts &fonts
 
 // ── refresh ─────────────────────────────────────────────────────────────────
 
-static void update_now_playing() {
-  const MANowPlaying &np = s_client->now_playing();
+static void update_headline() {
+  if (G.flat) {
+    update_flat_top();
+    return;
+  }
   const MAPlayer *p = s_client->player(s_client->selected_player());
   std::string room = p != nullptr ? p->display_name : "";
   if (p != nullptr && p->group_members.size() > 1) room += " +" + to_string((int) p->group_members.size() - 1);
-  if (G.compact) {
-    // no now-playing column: kicker = list, subtitle = room
-    std::string kicker = TABS[s_tab];
-    if (s_tab == 0) kicker += " · " + to_string((int) s_client->queue_total_items()) + " Titel";
-    set_text(s_kicker, to_upper(kicker).c_str());
-    set_text(s_subtitle, room.c_str());
-    return;
-  }
-  set_text(s_kicker, to_upper(room).c_str());
-  set_text(s_title, np.title.empty() ? "Nichts läuft" : np.title.c_str());
-  set_text(s_artist, np.artist.c_str());
-  set_text(s_play_icon, p != nullptr && p->playback_state == "playing" ? GLYPH_PAUSE : GLYPH_PLAY);
-
-  const std::string cover_url = ma_cover_url(np.image_url);  // screen 1's download
-  const bool ready = image_ready(s_cover_dl, cover_url);
-  if (ready && s_cover_bound_url != cover_url) {
-    lv_image_set_src(s_cover, nullptr);
-    const lv_image_dsc_t *picture = s_cover_dl->get_lv_image_dsc();
-    lv_image_set_src(s_cover, picture);
-    lv_image_set_scale(s_cover, 256 * COL_W / picture->header.w);
-    s_cover_bound_url = cover_url;
-  }
-  set_visible(s_cover, ready);
-  set_visible(s_cover_ph, !ready);
-}
-
-static void update_progress() {
-  if (s_progress == nullptr) return;
-  const MANowPlaying &np = s_client->now_playing();
-  const uint32_t elapsed = (uint32_t) s_client->elapsed_now();
-  const uint32_t dur = np.duration_s;
-  lv_slider_set_value(s_progress, dur > 0 ? (int32_t) std::min<uint64_t>(1000, (uint64_t) elapsed * 1000 / dur) : 0,
-                      LV_ANIM_OFF);
-  set_text(s_time_cur, fmt_mmss(elapsed).c_str());
-  set_text(s_time_rem, dur > 0 ? ("−" + fmt_mmss(dur > elapsed ? dur - elapsed : 0)).c_str() : "");
+  // kicker = list, subtitle = room
+  std::string kicker = TABS[s_tab];
+  if (s_tab == 0) kicker += " · " + to_string((int) s_client->queue_total_items()) + " Titel";
+  set_text(s_kicker, to_upper(kicker).c_str());
+  set_text(s_subtitle, room.c_str());
 }
 
 static void style_row_current(Row &r, bool current) {
   if ((int) current == r.current) return;
   r.current = current;
+  if (G.flat) {
+    lv_obj_set_style_text_color(r.title, lv_color_hex(current ? COL_FLAT_CURRENT : COL_TEXT), LV_PART_MAIN);
+    return;
+  }
   if (current) {
     style_fill(r.root, COL_ACCENT, OPA_SELECTED);
     style_border(r.root, 1, COL_ACCENT, 140);
@@ -690,7 +714,7 @@ static void kick_thumbs(uint32_t settle_ms) {
 
 void refresh() {
   if (!s_built) return;
-  update_now_playing();
+  update_headline();
   const int rows = list_rows();
   while (s_rows_built < rows) build_row(s_rows_built++);
   for (int i = 0; i < s_rows_built; i++) {
@@ -710,11 +734,17 @@ void refresh() {
 
 static void select_tab(int tab) {
   s_tab = tab;
-  for (int i = 0; i < 4; i++) {
-    style_fill(s_tabs[i], COL_TEXT, i == tab ? LV_OPA_COVER : LV_OPA_TRANSP);
-    lv_obj_set_style_text_color(s_tab_lbl[i], lv_color_hex(i == tab ? 0x141414 : COL_MUTED), LV_PART_MAIN);
+  s_note_until_ms = 0;
+  if (G.flat) {
+    set_visible(s_queue_pills, tab == 0);
+    set_visible(s_library_pills, tab != 0);
+    for (int i = 1; i < 4; i++) style_pill(s_tabs[i], s_tab_lbl[i], i == tab);
+  } else {
+    for (int i = 0; i < 4; i++) {
+      style_fill(s_tabs[i], COL_TEXT, i == tab ? LV_OPA_COVER : LV_OPA_TRANSP);
+      lv_obj_set_style_text_color(s_tab_lbl[i], lv_color_hex(i == tab ? 0x141414 : COL_MUTED), LV_PART_MAIN);
+    }
   }
-  if (!G.compact) set_text(s_subtitle, TABS[tab]);
   if (tab != 0) s_client->request_library(TAB_LIBRARY[tab]);
   kick_thumbs(THUMB_SETTLE_MS);  // let the list redraw finish before decoding
   lv_obj_scroll_to_y(s_list, 0, LV_ANIM_OFF);
@@ -724,13 +754,11 @@ static void select_tab(int tab) {
 void shown(int tab) {
   if (!s_built) return;
   select_tab(tab);  // the list button lands on the queue, the library button on the playlists
-  update_progress();
 }
 
 void tick(const char *clock_text) {
   if (!s_built) return;
-  if (clock_text != nullptr) set_text(s_clock, clock_text);
-  update_progress();
+  if (clock_text != nullptr && s_clock != nullptr) set_text(s_clock, clock_text);
   refresh();  // change-detected; picks up finished cover downloads
 }
 

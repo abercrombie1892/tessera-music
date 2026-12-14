@@ -78,7 +78,10 @@ static void place_artist(const char *title) {
   const int32_t height = size.x > lv_obj_get_style_width(H.title, LV_PART_MAIN) ? 2 * line : line;
   if (lv_obj_get_style_height(H.title, LV_PART_MAIN) == height) return;
   lv_obj_set_height(H.title, height);
-  lv_obj_set_y(H.artist, lv_obj_get_style_y(H.title, LV_PART_MAIN) + height + 6);
+  if (H.square)  // the bar is right under the artist: a second line grows upwards
+    lv_obj_set_y(H.title, lv_obj_get_style_y(H.artist, LV_PART_MAIN) - 6 - height);
+  else
+    lv_obj_set_y(H.artist, lv_obj_get_style_y(H.title, LV_PART_MAIN) + height + 6);
 }
 
 static std::string fmt_mmss(uint32_t s) {
@@ -181,9 +184,26 @@ static void watch_touch_input() {
 
 static int s_screen = 1;
 
-static void show_screen(int screen, int tab = 0) {
+static void show_sheet_art_();
+static void show_screen(int screen, int tab = 0);
+
+// flat: the key of the open view is lit
+static void light_keys() {
+  const bool list = s_screen == 3;
+  const std::pair<lv_obj_t *, bool> keys[] = {{H.grid_btn, s_screen == 2},
+                                              {H.queue_btn, list && ma_queue::tab() == 0},
+                                              {H.library_btn, list && ma_queue::tab() != 0}};
+  for (const auto &key : keys)
+    if (key.first != nullptr) lv_obj_set_style_bg_opa(key.first, key.second ? 56 : LV_OPA_TRANSP, LV_PART_MAIN);
+}
+
+static void show_screen(int screen, int tab) {
+  if (H.flat && s_screen == 3 && screen != 3) ma_queue::leave();
   s_screen = screen;
-  if (H.screen1 != nullptr) (screen == 1 ? lv_obj_clear_flag : lv_obj_add_flag)(H.screen1, LV_OBJ_FLAG_HIDDEN);
+  if (H.screen1 != nullptr) (screen == 1 || H.flat ? lv_obj_clear_flag : lv_obj_add_flag)(H.screen1, LV_OBJ_FLAG_HIDDEN);
+  if (H.main_box != nullptr) (screen == 1 ? lv_obj_clear_flag : lv_obj_add_flag)(H.main_box, LV_OBJ_FLAG_HIDDEN);
+  if (H.menu != nullptr) lv_obj_add_flag(H.menu, LV_OBJ_FLAG_HIDDEN);
+  if (H.sheet_head != nullptr) (screen != 1 ? lv_obj_clear_flag : lv_obj_add_flag)(H.sheet_head, LV_OBJ_FLAG_HIDDEN);
   if (H.screen2 != nullptr) (screen == 2 ? lv_obj_clear_flag : lv_obj_add_flag)(H.screen2, LV_OBJ_FLAG_HIDDEN);
   if (H.screen3 != nullptr) (screen == 3 ? lv_obj_clear_flag : lv_obj_add_flag)(H.screen3, LV_OBJ_FLAG_HIDDEN);
   const char *clock = H.clock_src != nullptr ? lv_label_get_text(H.clock_src) : nullptr;
@@ -192,19 +212,25 @@ static void show_screen(int screen, int tab = 0) {
     ma_queue::shown(tab);
     ma_queue::tick(clock);
   }
+  if (H.flat) {
+    light_keys();
+    show_sheet_art_();
+  }
 }
 
-static void on_open_rooms(lv_event_t *) {
-  guard_and([]() { show_screen(2); });
+// flat: the lit key closes its view again
+static void toggle_screen(bool open, int screen, int tab = 0) {
+  guard_and([open, screen, tab]() {
+    if (H.flat && open)
+      show_screen(1);
+    else
+      show_screen(screen, tab);
+  });
 }
 
-static void on_open_queue(lv_event_t *) {
-  guard_and([]() { show_screen(3); });
-}
-
-static void on_open_library(lv_event_t *) {
-  guard_and([]() { show_screen(3, 1); });
-}
+static void on_open_rooms(lv_event_t *) { toggle_screen(s_screen == 2, 2); }
+static void on_open_queue(lv_event_t *) { toggle_screen(s_screen == 3 && ma_queue::tab() == 0, 3); }
+static void on_open_library(lv_event_t *) { toggle_screen(s_screen == 3 && ma_queue::tab() != 0, 3, 1); }
 
 static bool s_progress_dragging = false;
 static void on_progress_pressed(lv_event_t *) { s_progress_dragging = true; }
@@ -218,6 +244,7 @@ static void on_progress_released(lv_event_t *) {
 
 static bool s_vol_dragging = false;
 static uint32_t s_last_vol_send_ms = 0;
+static void restart_volume_timer_();
 static void on_vol_changed(lv_event_t *) {
   s_vol_dragging = true;
   if (H.vol == nullptr) return;
@@ -225,6 +252,7 @@ static void on_vol_changed(lv_event_t *) {
   char b[8];
   snprintf(b, sizeof(b), "%d%%", (int) pct);
   set_lbl(H.vol_pct, b);
+  if (H.vol_box != nullptr) restart_volume_timer_();
   if (millis() - s_last_vol_send_ms >= VOL_SEND_THROTTLE_MS) {
     s_last_vol_send_ms = millis();
     s_client->cmd_set_volume((int) pct);
@@ -238,6 +266,100 @@ static void on_vol_released(lv_event_t *) {
 }
 
 // ── styling (once, in bind) ─────────────────────────────────────────────────
+
+// ── the 4-inch player: volume over the whole glass, swipes on the cover ──────
+
+static constexpr uint32_t VOL_BOX_MS = 2200;
+static constexpr int VOL_STEP = 5, SWIPE_START = 30, SWIPE_TRACK = 90, TAP_SLOP = 20, PX_PER_PERCENT = 5;
+static constexpr int LIST_TOP = 146;  // where the lists start under their head
+static lv_timer_t *s_vol_timer = nullptr;
+
+static bool volume_open_() { return H.vol_box != nullptr && !lv_obj_has_flag(H.vol_box, LV_OBJ_FLAG_HIDDEN); }
+
+static void restart_volume_timer_() {
+  if (s_vol_timer != nullptr) lv_timer_reset(s_vol_timer);
+}
+
+static void hide_volume_() {
+  if (s_vol_timer != nullptr) lv_timer_pause(s_vol_timer);
+  if (!volume_open_()) return;
+  lv_obj_add_flag(H.vol_box, LV_OBJ_FLAG_HIDDEN);
+  s_vol_dragging = false;
+}
+
+static void show_volume_() {
+  if (H.vol_box == nullptr) return;
+  lv_obj_remove_flag(H.vol_box, LV_OBJ_FLAG_HIDDEN);
+  if (s_vol_timer == nullptr) s_vol_timer = lv_timer_create([](lv_timer_t *) { hide_volume_(); }, VOL_BOX_MS, nullptr);
+  lv_timer_reset(s_vol_timer);
+  lv_timer_resume(s_vol_timer);
+}
+
+// slider and digits at once; the player's answer comes later
+static void put_volume_(int pct) {
+  pct = std::clamp(pct, 0, 100);
+  lv_slider_set_value(H.vol, pct, LV_ANIM_OFF);
+  char b[8];
+  snprintf(b, sizeof(b), "%d%%", pct);
+  set_lbl(H.vol_pct, b);
+  show_volume_();
+}
+
+static void on_vol_step(lv_event_t *e) {
+  const int step = (int) (intptr_t) lv_event_get_user_data(e);
+  guard_and([step]() {
+    put_volume_(lv_slider_get_value(H.vol) + step);
+    s_client->cmd_set_volume((int) lv_slider_get_value(H.vol));
+  });
+}
+
+// Cover: up or down = volume, sideways = track, a tap closes (an open list: back to the player).
+static lv_point_t s_press{};
+static int s_press_volume = 0;
+static bool s_swiping_volume = false;
+
+static lv_point_t finger_() {
+  lv_point_t at{};
+  lv_indev_get_point(lv_indev_active(), &at);
+  return at;
+}
+
+static void on_cover_press(lv_event_t *) {
+  s_press = finger_();
+  s_press_volume = lv_slider_get_value(H.vol);
+  s_swiping_volume = false;
+}
+
+static void on_cover_move(lv_event_t *) {
+  if (s_screen != 1) return;
+  const lv_point_t at = finger_();
+  const int dx = at.x - s_press.x, dy = at.y - s_press.y;
+  if (!s_swiping_volume && std::abs(dy) > SWIPE_START && std::abs(dy) > std::abs(dx)) s_swiping_volume = true;
+  if (!s_swiping_volume) return;
+  s_vol_dragging = true;
+  put_volume_(s_press_volume - dy / PX_PER_PERCENT);
+  if (millis() - s_last_vol_send_ms < VOL_SEND_THROTTLE_MS) return;
+  s_last_vol_send_ms = millis();
+  s_client->cmd_set_volume((int) lv_slider_get_value(H.vol));
+}
+
+static void on_cover_release(lv_event_t *) {
+  if (s_swiping_volume) {
+    guard_and([]() { s_client->cmd_set_volume((int) lv_slider_get_value(H.vol)); });
+    return;
+  }
+  const lv_point_t at = finger_();
+  const int dx = at.x - s_press.x, dy = at.y - s_press.y;
+  if (s_screen == 1 && std::abs(dx) > SWIPE_TRACK && std::abs(dx) > std::abs(dy)) {
+    guard_and([dx]() { dx < 0 ? s_client->cmd_next() : s_client->cmd_previous(); });
+    return;
+  }
+  if (std::abs(dx) > TAP_SLOP || std::abs(dy) > TAP_SLOP) return;
+  if (s_screen == 1)
+    close();
+  else if (s_press.y < LIST_TOP)  // only the head: a gap between list rows is no way back
+    guard_and([]() { show_screen(1); });
+}
 
 static void style_progress(lv_obj_t *s) {
   lv_obj_set_style_bg_opa(s, 36 /* 14% */, LV_PART_MAIN);
@@ -520,12 +642,54 @@ static std::string s_cover_url, s_tile_url[4];
 static bool s_tile_src_bound[4] = {false, false, false, false};
 static int s_tile_count = 0;  // "Als Nächstes" tiles the device layout has (4 panel, 2 P4-86)
 
+// flat, while a list is open: the blur over the sharp cover and the cover as a card. Painted when first needed.
+static uint16_t *s_blur_buf = nullptr;
+static lv_image_dsc_t s_blur_dsc{};
+static bool s_blur_stale = true;
+
+static bool paint_sheet_blur_() {
+  if (!s_blur_stale) return true;
+  // 10-inch: only past the point where the sharp cover has faded out; square: the whole glass
+  const int SHEET_BLUR_W = H.square ? GLOW_W : 680;
+  if (s_blur_buf == nullptr) s_blur_buf = psram_alloc<uint16_t>(SHEET_BLUR_W * GLOW_H);
+  if (s_blur_buf == nullptr) return false;
+  for (int y = 0; y < GLOW_H; y++) ma_flat::paint_blur_row(s_blur_buf + y * SHEET_BLUR_W, SHEET_BLUR_W, y);
+  s_blur_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+  s_blur_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  s_blur_dsc.header.w = SHEET_BLUR_W;
+  s_blur_dsc.header.h = GLOW_H;
+  s_blur_dsc.header.stride = SHEET_BLUR_W * sizeof(uint16_t);
+  s_blur_dsc.data = reinterpret_cast<const uint8_t *>(s_blur_buf);
+  s_blur_dsc.data_size = SHEET_BLUR_W * GLOW_H * sizeof(uint16_t);
+  lv_image_cache_drop(&s_blur_dsc);
+  lv_image_set_src(H.sheet_blur, nullptr);
+  lv_image_set_src(H.sheet_blur, &s_blur_dsc);
+  const lv_image_dsc_t *cover = ma_flat::cover();
+  lv_image_cache_drop(cover);
+  lv_image_set_src(H.sheet_cover, nullptr);
+  lv_image_set_src(H.sheet_cover, cover);
+  lv_image_set_scale(H.sheet_cover, 256 * lv_obj_get_style_width(H.sheet_cover, LV_PART_MAIN) / cover->header.w);
+  s_blur_stale = false;
+  return true;
+}
+
+static void show_sheet_art_() {
+  if (H.sheet_blur == nullptr || H.sheet_cover == nullptr) return;
+  const bool show = s_screen != 1 && H.glow_img != nullptr && !lv_obj_has_flag(H.glow_img, LV_OBJ_FLAG_HIDDEN) &&
+                    ma_flat::cover() != nullptr && paint_sheet_blur_();
+  for (lv_obj_t *obj : {H.sheet_blur, H.sheet_cover})
+    if (show == lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN))
+      (show ? lv_obj_clear_flag : lv_obj_add_flag)(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void on_glow_frame_ready() {
   if (H.glow_img == nullptr) return;
   lv_image_cache_drop(&s_glow_dsc);
   lv_image_set_src(H.glow_img, nullptr);
   lv_image_set_src(H.glow_img, &s_glow_dsc);
   lv_obj_invalidate(H.glow_img);
+  s_blur_stale = true;
+  show_sheet_art_();
 }
 
 // Paint once per track; the previous glow stays up while the next cover
@@ -539,6 +703,7 @@ static void update_glow_(bool have) {
   const bool show = have && !s_glow_rendered_url.empty();
   if (show == lv_obj_has_flag(H.glow_img, LV_OBJ_FLAG_HIDDEN))
     (show ? lv_obj_clear_flag : lv_obj_add_flag)(H.glow_img, LV_OBJ_FLAG_HIDDEN);
+  if (H.flat) show_sheet_art_();
 }
 
 static void update_cover_() {
@@ -713,9 +878,16 @@ static void update_static_() {
                                             : (np.repeat == "all" ? GLYPH_REPEAT_ALL : GLYPH_REPEAT_OFF));
   set_color(H.repeat_icon, np.repeat != "off" ? COL_ACCENT : COL_MUTED);
 
+  if (H.square) {
+    set_lbl(H.sheet_title, nothing ? "Nichts läuft" : np.title.c_str());
+    set_lbl(H.sheet_artist, nothing ? "" : np.artist.c_str());
+    set_lbl(H.sheet_play_icon, playing ? GLYPH_PAUSE : GLYPH_PLAY);
+    set_lbl(H.vol_room, room.c_str());
+  }
+
   // mute + volume
   set_lbl(H.mute_icon, (p != nullptr && p->muted) ? GLYPH_VOL_OFF : (H.flat ? GLYPH_VOL_LOW : GLYPH_VOL_HIGH));
-  if (!s_vol_dragging && p != nullptr && p->volume_level >= 0 && H.vol != nullptr) {
+  if (!s_vol_dragging && !volume_open_() && p != nullptr && p->volume_level >= 0 && H.vol != nullptr) {
     lv_slider_set_value(H.vol, p->volume_level, LV_ANIM_OFF);
     char b[8];
     snprintf(b, sizeof(b), "%d%%", p->volume_level);
@@ -865,7 +1037,17 @@ void bind(MusicAssistant *client, const Handles &h,
     if (obj != nullptr) lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, ud);
   };
   click(H.back_btn, on_close, nullptr);
-  click(H.cover_tap, on_close, nullptr);
+  if (H.square) {
+    lv_obj_add_event_cb(H.cover_tap, on_cover_press, LV_EVENT_PRESSED, nullptr);
+    lv_obj_add_event_cb(H.cover_tap, on_cover_move, LV_EVENT_PRESSING, nullptr);
+    lv_obj_add_event_cb(H.cover_tap, on_cover_release, LV_EVENT_RELEASED, nullptr);
+    click(H.vol_down, on_vol_step, (void *) (intptr_t) -VOL_STEP);
+    click(H.vol_up, on_vol_step, (void *) (intptr_t) VOL_STEP);
+    click(H.sheet_play, on_transport, (void *) (intptr_t) 0);
+    click(H.vol_box, [](lv_event_t *) { hide_volume_(); }, nullptr);
+  } else {
+    click(H.cover_tap, on_close, nullptr);
+  }
   click(H.play_btn, on_transport, (void *)(intptr_t) 0);
   click(H.prev_btn, on_transport, (void *)(intptr_t) 1);
   click(H.next_btn, on_transport, (void *)(intptr_t) 2);
@@ -887,9 +1069,7 @@ void bind(MusicAssistant *client, const Handles &h,
   click(H.queue_btn, on_open_queue, nullptr);
   click(H.library_btn, on_open_library, nullptr);
 
-  // square 720x720 screen: rooms as a list, queue without the cover column
-  const bool compact = lv_obj_get_style_width(H.dashboard, LV_PART_MAIN) < 1000;
-  ma_rooms::build(H.screen2, s_client, H.fonts, H.card_dl, compact,
+  ma_rooms::build(H.screen2, s_client, H.fonts, H.card_dl, H.flat, H.square,
                   {[]() {
                      show_screen(1);
                      update_static_();
@@ -898,7 +1078,7 @@ void bind(MusicAssistant *client, const Handles &h,
                    []() {
                      if (s_clear_wake_guard) s_clear_wake_guard();
                    }});
-  ma_queue::build(H.screen3, s_client, H.fonts, H.cover_dl, H.row_dl, compact,
+  ma_queue::build(H.screen3, s_client, H.fonts, H.row_dl, H.flat, H.square,
                   {[]() {
                      show_screen(1);
                      update_static_();
@@ -927,6 +1107,7 @@ void open(int screen) {
 
 void close() {
   if (!s_bound) return;
+  hide_volume_();
   lv_obj_add_flag(H.dashboard, LV_OBJ_FLAG_HIDDEN);
   s_client->set_ui_active(false);
   // give the internal RAM back to WiFi/lwIP while the screensaver runs
@@ -969,7 +1150,7 @@ void refresh() {
       update_progress_();
       // downloads deferred by the shared pacing (widgets::download_slot)
       // must not wait for the next data revision
-      if (s_screen == 1) {
+      if (s_screen == 1 || H.flat) {
         update_cover_();
         update_tiles_();
       }
@@ -978,6 +1159,7 @@ void refresh() {
       const char *clock = H.clock_src != nullptr ? lv_label_get_text(H.clock_src) : nullptr;
       if (s_screen == 2) ma_rooms::tick(clock);
       if (s_screen == 3) ma_queue::tick(clock);
+      if (H.flat) light_keys();
     }
   }
 }

@@ -64,7 +64,7 @@ font:
     id: tm_icon_24
     size: 24
     bpp: 4
-    glyphs: &tm_icon_glyphs "\U000F0141\U000F0140\U000F04C3\U000F11D9\U000F049F\U000F04AE\U000F040A\U000F03E4\U000F04AD\U000F0456\U000F0458\U000F0457\U000F057E\U000F0581\U000F0411\U000F075A\U000F02D1\U000F02D5\U000F04CE\U000F04D2\U000F01D8\U000F0CB8\U000F001F\U000F057F\U000F045F\U000F0211"
+    glyphs: &tm_icon_glyphs "\U000F0141\U000F0140\U000F04C3\U000F11D9\U000F049F\U000F04AE\U000F040A\U000F03E4\U000F04AD\U000F0456\U000F0458\U000F0457\U000F057E\U000F0581\U000F0411\U000F075A\U000F02D1\U000F02D5\U000F04CE\U000F04D2\U000F01D8\U000F0CB8\U000F001F\U000F057F\U000F045F\U000F0211\U000F012C"
   - file: *tm_mdi
     id: tm_icon_28
     size: 28
@@ -86,6 +86,12 @@ font:
     size: 44
     bpp: 4
     glyphs: *tm_outfit_glyphs
+  # The 4-inch player's volume, over the whole glass.
+  - file: "gfonts://Outfit@600"
+    id: tm_outfit_150
+    size: 150
+    bpp: 4
+    glyphs: "0123456789% "
   - file: *tm_mdi
     id: tm_icon_72
     size: 84
@@ -108,3 +114,4 @@ tessera_music:
     text52: tm_outfit_52
     text44: tm_outfit_44
     icon72: tm_icon_72
+    big: tm_outfit_150

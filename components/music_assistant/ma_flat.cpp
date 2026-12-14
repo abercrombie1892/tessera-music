@@ -11,6 +11,8 @@ namespace ma_flat {
 
 static constexpr int SMALL_W = 40, SMALL_H = 25, BLUR_RADIUS = 3, BLUR_PASSES = 3;
 static constexpr float DIM = 0.55f;
+// Square glass: the cover is solid down to 44 % of the height and gone at 70 %; from 36 % it darkens under the words.
+static constexpr float FADE_FROM = 0.44f, FADE_TO = 0.70f, SHADE_FROM = 0.36f, SHADE_TO = 0.66f, SHADE = 0.5f;
 // The cover's box is 52 % of the screen wide; it stays solid to 64 % of that and is gone at its right edge.
 static constexpr float COVER_WIDTH = 0.52f;
 static constexpr float STOPS[][2] = {{0.64f, 1.0f},    {0.685f, 0.957f}, {0.73f, 0.844f},  {0.775f, 0.684f}, {0.82f, 0.5f},
@@ -20,6 +22,7 @@ static uint16_t *s_cover = nullptr;
 static size_t s_capacity = 0;
 static int s_side = 0, s_width = 0, s_height = 0;
 static uint8_t s_small[SMALL_H][SMALL_W][3];
+static lv_image_dsc_t s_dsc{};
 
 struct Rgb {
   int r, g, b;
@@ -91,8 +94,16 @@ bool prepare(const lv_image_dsc_t *cover, int width, int height) {
   for (int y = 0; y < side; y++) std::memcpy(s_cover + y * side, cover->data + y * stride, side * 2);
   s_side = side, s_width = width, s_height = height;
   make_small();
+  s_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+  s_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  s_dsc.header.w = s_dsc.header.h = side;
+  s_dsc.header.stride = side * 2;
+  s_dsc.data = reinterpret_cast<const uint8_t *>(s_cover);
+  s_dsc.data_size = bytes;
   return true;
 }
+
+const lv_image_dsc_t *cover() { return s_dsc.data == nullptr ? nullptr : &s_dsc; }
 
 // Bilinear in 8-bit fixed point.
 static Rgb sample_small(int x, int y) {
@@ -122,7 +133,31 @@ static Rgb sample_cover(int x, int y, int box) {
   return {mix(a.r, b.r, c.r, d.r), mix(a.g, b.g, c.g, d.g), mix(a.b, b.b, c.b, d.b)};
 }
 
+static float smooth(float from, float to, float v) {
+  const float t = std::clamp((v - from) / (to - from), 0.0f, 1.0f);
+  return t * t * (3 - 2 * t);
+}
+
+static void paint_square_row(uint16_t *row, int y) {
+  const float f = float(y) / s_height;
+  const int alpha = int((1 - smooth(FADE_FROM, FADE_TO, f)) * 256);
+  const int light = int((1 - SHADE * smooth(SHADE_FROM, SHADE_TO, f)) * 256);
+  for (int x = 0; x < s_width; x++) {
+    Rgb c = alpha < 256 ? sample_small(x, y) : Rgb{0, 0, 0};
+    if (alpha > 0) {
+      Rgb sharp = sample_cover(x, y, s_height);
+      sharp = {sharp.r * light / 256, sharp.g * light / 256, sharp.b * light / 256};
+      c = {c.r + (sharp.r - c.r) * alpha / 256, c.g + (sharp.g - c.g) * alpha / 256, c.b + (sharp.b - c.b) * alpha / 256};
+    }
+    row[x] = pack(c, x, y);
+  }
+}
+
 void paint_row(uint16_t *row, int y) {
+  if (s_width == s_height) {
+    paint_square_row(row, y);
+    return;
+  }
   const int box = int(s_width * COVER_WIDTH);
   for (int x = 0; x < s_width; x++) {
     const int alpha = x < box ? int(cover_alpha(float(x) / box) * 256) : 0;
@@ -133,6 +168,10 @@ void paint_row(uint16_t *row, int y) {
     }
     row[x] = pack(c, x, y);
   }
+}
+
+void paint_blur_row(uint16_t *row, int width, int y) {
+  for (int x = 0; x < width; x++) row[x] = pack(sample_small(x, y), x, y);
 }
 
 }  // namespace ma_flat

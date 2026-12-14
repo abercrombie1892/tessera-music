@@ -18,27 +18,33 @@ using namespace widgets;
 
 static const char *const TAG = "ma_rooms";
 
-// Panel (1280x800): 3x3 cards. Compact (720x720): one list row per room.
+// One list row per room: on 720x720 (compact), or inside the 10-inch player (flat).
 struct Geometry {
-  bool list;
   int grid_x, grid_y, card_w, card_h, gap, cols, max_cards;
   int bar_y, bar_w, bar_h, bar_btn_h, edit_w, dissolve_w, bar_text_w;
   int back_x, back_y, back_size, title_x, clock_x;
+  bool flat = false;  // inside a player: plain rows, a check circle for the group
+  int list_h = 0;     // flat: the list's height
 };
-static constexpr Geometry PANEL{false, 48, 104, 381, 176, 20, 3, MAX_CARDS,
-                                696, 1184, 72, 48, 232, 200, 660,
-                                48, 24, 56, 118, 1056};
-static constexpr Geometry COMPACT{true, 20, 88, 680, 72, 8, 1, 7,
+static constexpr Geometry COMPACT{20, 88, 680, 72, 8, 1, 7,
                                   648, 680, 56, 44, 200, 170, 236,
                                   20, 20, 52, 86, 500};
-static Geometry G = PANEL;
-static constexpr int PAD = 22, CHIP_W = 96, COVER = 56, PLAY = 56;
+// 620 x 596, right of the player's cover; grid_y is the list's top
+static constexpr Geometry FLAT{0, 56, 600, 64, 2, 1, MAX_CARDS,
+                               0, 0, 0, 0, 0, 0, 0,
+                               0, 0, 0, 0, 0, true, 540};
+// 672 x 490, between the 4-inch player's head and its keys
+static constexpr Geometry SQUARE{0, 52, 672, 82, 4, 1, MAX_CARDS,
+                                 0, 0, 0, 0, 0, 0, 0,
+                                 0, 0, 0, 0, 0, true, 438};
+static Geometry G = COMPACT;
+static constexpr int CHIP_W = 96;
 static constexpr int ROW_COVER = 48, ROW_PLAY = 48;
 static constexpr uint32_t VOL_SEND_THROTTLE_MS = 250;
 
 struct Card {
   lv_obj_t *root = nullptr, *name = nullptr, *chip = nullptr, *chip_lbl = nullptr;
-  lv_obj_t *cover = nullptr, *cover_ph = nullptr, *title = nullptr, *artist = nullptr;
+  lv_obj_t *cover = nullptr, *cover_ph = nullptr, *title = nullptr;
   lv_obj_t *play = nullptr, *play_icon = nullptr;
   lv_obj_t *vol_icon = nullptr, *vol = nullptr, *vol_pct = nullptr;
   std::string cover_url;
@@ -151,7 +157,7 @@ static void on_card_vol_changed(lv_event_t *e) {
   c.dragging = true;
   char pct[8];
   snprintf(pct, sizeof(pct), "%d%%", (int) lv_slider_get_value(c.vol));
-  set_text(c.vol_pct, pct);
+  if (c.vol_pct != nullptr) set_text(c.vol_pct, pct);
   send_card_volume(i, false);
 }
 
@@ -202,39 +208,8 @@ static void build_topbar(lv_obj_t *screen) {
   lv_label_set_text(kicker, "MUSIC ASSISTANT");
   lv_label_set_text(make_label(screen, F.text20, COL_TEXT, G.title_x, G.back_y + 21), "Räume & Player");
 
-  s_clock = make_label(screen, F.text30, COL_TEXT, G.clock_x, G.back_y + 8, G.list ? 200 : 176);
+  s_clock = make_label(screen, F.text30, COL_TEXT, G.clock_x, G.back_y + 8, 200);
   lv_obj_set_style_text_align(s_clock, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-}
-
-static void make_cover(Card &c, int x, int y, int size, int radius);
-
-static void build_card_media(Card &c, int i) {
-  make_cover(c, PAD, 62, COVER, 14);
-
-  const int CARD_W = G.card_w;
-  const int text_x = PAD + COVER + 12, text_w = CARD_W - text_x - PLAY - PAD - 12;
-  c.title = make_label(c.root, F.text17, COL_TEXT, text_x, 66, text_w);
-  c.artist = make_label(c.root, F.text14, COL_DIM, text_x, 94, text_w);
-
-  c.play = make_box(c.root, CARD_W - PAD - PLAY, 62, PLAY, PLAY, PLAY / 2);
-  style_glass(c.play);
-  c.play_icon = make_icon(c.play, F.icon28, GLYPH_PLAY, COL_TEXT);
-  lv_obj_add_event_cb(c.play, on_card_play, LV_EVENT_CLICKED, (void *) (intptr_t) i);
-}
-
-static void build_card_volume(Card &c, int i) {
-  const int CARD_W = G.card_w;
-  c.vol_icon = make_label(c.root, F.icon24, COL_MUTED, PAD, 130);
-  lv_label_set_text(c.vol_icon, GLYPH_VOL_HIGH);
-  c.vol = lv_slider_create(c.root);
-  lv_obj_set_pos(c.vol, PAD + 36, 137);
-  lv_obj_set_size(c.vol, CARD_W - 2 * PAD - 36 - 60, 10);
-  lv_slider_set_range(c.vol, 0, 100);
-  style_slider(c.vol);
-  lv_obj_add_event_cb(c.vol, on_card_vol_changed, LV_EVENT_VALUE_CHANGED, (void *) (intptr_t) i);
-  lv_obj_add_event_cb(c.vol, on_card_vol_released, LV_EVENT_RELEASED, (void *) (intptr_t) i);
-  c.vol_pct = make_label(c.root, F.text14, COL_TEXT, CARD_W - PAD - 48, 133, 48);
-  lv_obj_set_style_text_align(c.vol_pct, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
 }
 
 static void make_chip(Card &c, int x, int y) {
@@ -264,8 +239,6 @@ static void build_row(Card &c, int i) {
   make_cover(c, 12, (h - ROW_COVER) / 2, ROW_COVER, 12);
   c.name = make_label(c.root, F.text20, COL_TEXT, 72, 10, 238);
   c.title = make_label(c.root, F.text14, COL_DIM, 72, 40, 238);
-  c.artist = make_label(c.root, F.text14, COL_DIM, 72, 40, 238);
-  lv_obj_add_flag(c.artist, LV_OBJ_FLAG_HIDDEN);  // folded into the title line
   make_chip(c, 318, mid - 13);
 
   c.vol_icon = make_label(c.root, F.icon24, COL_MUTED, 424, mid - 12);
@@ -286,22 +259,75 @@ static void build_row(Card &c, int i) {
   lv_obj_add_event_cb(c.play, on_card_play, LV_EVENT_CLICKED, (void *) (intptr_t) i);
 }
 
+// ── flat rows ───────────────────────────────────────────────────────────────
+
+static void on_check(lv_event_t *e) {
+  const MAPlayer *p = s_client->player(card_index(e));
+  if (p == nullptr) return;
+  touched();
+  toggle_membership(p);
+}
+
+// speaker · name over its volume · check circle (in the group of the chosen room)
+static void build_flat_row(lv_obj_t *list, int i) {
+  Card &c = s_cards[i];
+  c.root = make_box(list, 0, i * (G.card_h + G.gap), G.card_w, G.card_h, 14);
+  style_fill(c.root, COL_TEXT, LV_OPA_TRANSP);
+  add_press_feedback(c.root, 36);
+  lv_obj_add_event_cb(c.root, on_card_click, LV_EVENT_CLICKED, (void *) (intptr_t) i);
+  c.vol_icon = make_label(c.root, F.icon34, COL_TEXT, 8, 14);
+  lv_label_set_text(c.vol_icon, "\U000F04C3");
+  c.name = make_label(c.root, F.text26, COL_TEXT, 68, 2, G.card_w - 160);
+  c.vol = lv_slider_create(c.root);
+  lv_obj_set_pos(c.vol, 68, G.card_h - 18);
+  lv_obj_set_size(c.vol, G.card_w - 160, 8);
+  lv_slider_set_range(c.vol, 0, 100);
+  style_slider(c.vol);
+  lv_obj_set_style_bg_opa(c.vol, 66, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(c.vol, lv_color_hex(COL_TEXT), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_opa(c.vol, LV_OPA_TRANSP, LV_PART_KNOB);
+  lv_obj_set_ext_click_area(c.vol, 14);
+  lv_obj_add_event_cb(c.vol, on_card_vol_changed, LV_EVENT_VALUE_CHANGED, (void *) (intptr_t) i);
+  lv_obj_add_event_cb(c.vol, on_card_vol_released, LV_EVENT_RELEASED, (void *) (intptr_t) i);
+  c.play = make_box(c.root, G.card_w - 52, 12, 40, 40, 20);
+  lv_obj_set_ext_click_area(c.play, 14);
+  c.play_icon = make_icon(c.play, F.icon28, GLYPH_CHECK, COL_FLAT_ON_LIGHT);
+  lv_obj_add_event_cb(c.play, on_check, LV_EVENT_CLICKED, (void *) (intptr_t) i);
+  lv_obj_add_flag(c.root, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void build_flat(lv_obj_t *screen) {
+  lv_label_set_text(make_label(screen, F.text30, COL_TEXT, 4, 0), "Lautsprecher");
+  lv_obj_t *list = make_box(screen, 0, G.grid_y, G.card_w, G.list_h, 0);
+  lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+  for (int i = 0; i < G.max_cards; i++) build_flat_row(list, i);
+}
+
+static void update_flat_row(int i, const MAPlayer &p, const MAPlayer *sel, const MAPlayer *lead) {
+  Card &c = s_cards[i];
+  set_text(c.name, p.display_name.c_str());
+  const bool chosen = sel != nullptr && p.player_id == sel->player_id;
+  lv_obj_set_style_text_color(c.name, lv_color_hex(chosen ? COL_FLAT_CURRENT : COL_TEXT), LV_PART_MAIN);
+  const bool member = lead != nullptr && (&p == lead || contains(lead->group_members, p.player_id));
+  style_fill(c.play, COL_TEXT, member ? LV_OPA_COVER : LV_OPA_TRANSP);
+  style_border(c.play, 2, COL_TEXT, member ? LV_OPA_COVER : 140);
+  set_visible(c.play_icon, member);
+  if (c.dragging || p.volume_level < 0) return;
+  if (lv_slider_get_value(c.vol) != p.volume_level) lv_slider_set_value(c.vol, p.volume_level, LV_ANIM_OFF);
+}
+
 static void build_card(lv_obj_t *screen, int i) {
   Card &c = s_cards[i];
   const int x = G.grid_x + (i % G.cols) * (G.card_w + G.gap), y = G.grid_y + (i / G.cols) * (G.card_h + G.gap);
-  c.root = make_box(screen, x, y, G.card_w, G.card_h, G.list ? 20 : 28);
+  c.root = make_box(screen, x, y, G.card_w, G.card_h, 20);
   style_glass(c.root);
   add_press_feedback(c.root, OPA_GLASS + 26);
   lv_obj_add_event_cb(c.root, on_card_click, LV_EVENT_CLICKED, (void *) (intptr_t) i);
 
-  if (G.list) {
-    build_row(c, i);
-  } else {
-    c.name = make_label(c.root, F.text26, COL_TEXT, PAD, 16, G.card_w - 2 * PAD - CHIP_W - 10);
-    make_chip(c, G.card_w - PAD - CHIP_W, 20);
-    build_card_media(c, i);
-    build_card_volume(c, i);
-  }
+  build_row(c, i);
   lv_obj_add_flag(c.root, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -317,10 +343,10 @@ static void build_bar(lv_obj_t *screen) {
   lv_obj_t *bar = make_box(screen, G.grid_x, G.bar_y, BAR_W, BAR_H, BAR_H / 2);
   style_glass(bar);
   lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
-  s_bar_dot = make_box(bar, G.list ? 20 : 28, (BAR_H - 10) / 2, 10, 10, 5);
+  s_bar_dot = make_box(bar, 20, (BAR_H - 10) / 2, 10, 10, 5);
   style_fill(s_bar_dot, COL_GRAY, LV_OPA_COVER);
   s_bar_text = make_label(bar, F.text17, COL_TEXT, 50, 0, G.bar_text_w);
-  lv_obj_align(s_bar_text, LV_ALIGN_LEFT_MID, G.list ? 40 : 50, 0);
+  lv_obj_align(s_bar_text, LV_ALIGN_LEFT_MID, 40, 0);
 
   s_edit_btn = make_bar_button(bar, BAR_W - inset - G.edit_w, G.edit_w, "Gruppe bearbeiten", &s_edit_lbl);
   style_fill(s_edit_btn, COL_ACCENT, LV_OPA_COVER);
@@ -337,17 +363,21 @@ static void build_bar(lv_obj_t *screen) {
 }
 
 void build(lv_obj_t *screen, MusicAssistant *client, const Fonts &fonts,
-           artwork_image::ArtworkImage *const cover_dl[COVER_SLOTS], bool compact, Hooks hooks) {
+           artwork_image::ArtworkImage *const cover_dl[COVER_SLOTS], bool flat, bool square, Hooks hooks) {
   if (screen == nullptr || client == nullptr) return;
-  G = compact ? COMPACT : PANEL;
+  G = flat ? (square ? SQUARE : FLAT) : COMPACT;
   s_client = client;
   F = fonts;
   s_hooks = std::move(hooks);
   for (int i = 0; i < COVER_SLOTS; i++) s_dl[i] = cover_dl[i];
   lv_obj_clean(screen);  // drop the YAML placeholder
-  build_topbar(screen);
-  for (int i = 0; i < G.max_cards; i++) build_card(screen, i);
-  build_bar(screen);
+  if (G.flat) {
+    build_flat(screen);
+  } else {
+    build_topbar(screen);
+    for (int i = 0; i < G.max_cards; i++) build_card(screen, i);
+    build_bar(screen);
+  }
   s_built = true;
   ESP_LOGI(TAG, "screen 2 built");
 }
@@ -373,7 +403,7 @@ static void update_chip(Card &c, const MAPlayer &p) {
 // n-th card with media gets slot n. A card whose slot or URL changes drops
 // its image first — the slot's buffer is about to be overwritten.
 static void update_cover(Card &c, const MAPlayer &p, int slot) {
-  const std::string url = ma_image_url(p.image_url, 80);  // 56 px card cover
+  const std::string url = ma_image_url(p.image_url, 80);  // 48 px row cover
   if (slot != c.cover_slot || url != c.cover_url) {
     c.cover_slot = slot;
     c.cover_url = url;
@@ -428,15 +458,10 @@ static void update_card(int i, const MAPlayer &p, const MAPlayer *sel, const MAP
   const MAPlayer *my_lead = leader_of(&p);
   const bool follower = my_lead != &p;
   const std::string group_hint = follower ? "in Gruppe mit " + my_lead->display_name : "";
-  if (G.list) {
-    // one track line: the group hint wins, else "title · artist"
-    std::string line = follower ? group_hint : (p.title.empty() ? "Nichts läuft" : p.title);
-    if (!follower && !p.title.empty() && !p.artist.empty()) line += " · " + p.artist;
-    set_text(c.title, line.c_str());
-  } else {
-    set_text(c.title, !p.title.empty() ? p.title.c_str() : (follower ? "" : "Nichts läuft"));
-    set_text(c.artist, follower ? group_hint.c_str() : p.artist.c_str());
-  }
+  // one track line: the group hint wins, else "title · artist"
+  std::string line = follower ? group_hint : (p.title.empty() ? "Nichts läuft" : p.title);
+  if (!follower && !p.title.empty() && !p.artist.empty()) line += " · " + p.artist;
+  set_text(c.title, line.c_str());
   update_cover(c, p, cover_slot);
   update_play_button(c, p);
   update_volume(c, p);
@@ -478,6 +503,10 @@ void refresh() {
     const MAPlayer *p = i < count ? s_client->player(i) : nullptr;
     set_visible(s_cards[i].root, p != nullptr);
     if (p == nullptr) continue;
+    if (G.flat) {
+      update_flat_row(i, *p, sel, lead);
+      continue;
+    }
     const bool has_media = !p->image_url.empty() && next_slot < COVER_SLOTS && s_dl[next_slot] != nullptr;
     uint32_t ring = 0;
     const std::string key = group_key(*p);
@@ -488,12 +517,12 @@ void refresh() {
     }
     update_card(i, *p, sel, lead, has_media ? next_slot++ : -1, ring);
   }
-  update_bar(count, sel, lead);
+  if (!G.flat) update_bar(count, sel, lead);
 }
 
 void tick(const char *clock_text) {
   if (!s_built) return;
-  if (clock_text != nullptr) set_text(s_clock, clock_text);
+  if (clock_text != nullptr && s_clock != nullptr) set_text(s_clock, clock_text);
   refresh();  // cheap (change-detected); picks up finished cover downloads
 }
 

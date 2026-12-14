@@ -423,7 +423,7 @@ static MAPlayer parse_player(JsonObjectConst po) {
     pl.artist = cm["artist"] | "";
     pl.album = cm["album"] | "";
     pl.image_url = cm["image_url"] | "";
-    pl.duration_s = cm["duration"] | 0;
+    pl.duration_s = (uint32_t) (cm["duration"] | 0.0f);  // MA may send 438.0: "| 0" reads that as 0
     pl.elapsed_s = po["elapsed_time"] | 0.0f;
     pl.elapsed_updated = po["elapsed_time_last_updated"] | 0.0;
     return pl;
@@ -733,7 +733,7 @@ void MusicAssistant::parse_library_(JsonArrayConst result) {
         item.name = it["name"] | "";
         item.uri = it["uri"] | "";
         item.media_type = it["media_type"] | "";
-        item.duration_s = it["duration"] | 0;
+        item.duration_s = (uint32_t) (it["duration"] | 0.0f);
         const std::string artist = it["artists"][0]["name"] | "";
         const std::string owner = it["owner"] | "";
         if (item.media_type == "track") item.subtitle = artist;
@@ -762,7 +762,7 @@ void MusicAssistant::parse_queue_items_(JsonArrayConst result) {
         MAQueueItem item;
         item.queue_item_id = it["queue_item_id"] | "";
         item.title = it["name"] | "";
-        item.duration_s = it["duration"] | 0;
+        item.duration_s = (uint32_t) (it["duration"] | 0.0f);
         JsonObjectConst mi = it["media_item"].as<JsonObjectConst>();
         if (!mi.isNull()) {
             JsonArrayConst arts = mi["artists"].as<JsonArrayConst>();

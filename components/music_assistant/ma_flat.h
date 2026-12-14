@@ -15,6 +15,10 @@ namespace ma_flat {
 bool prepare(const lv_image_dsc_t *cover, int width, int height);
 // One row of the picture, `width` pixels.
 void paint_row(uint16_t *row, int y);
+// The same row without the cover, its first `width` pixels: lies over the cover while a list is open.
+void paint_blur_row(uint16_t *row, int width, int y);
+// The prepared cover (square, RGB565); nullptr before the first one.
+const lv_image_dsc_t *cover();
 
 }  // namespace ma_flat
 }  // namespace music_assistant
