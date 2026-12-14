@@ -21,8 +21,8 @@ LVGL, which `tools/check.py` refuses: a card has no `on_tap` of its own in plugi
 
 ## Good to know
 
-- A tap on the tile opens the espcontrol MA dashboard over the whole glass (720 x 720, the Waveshare 4-inch): now
-  playing, the rooms (the pill or the grid key) and the queue with the library (the next-up box).
+- A tap on the tile opens the player over the whole glass, with a layout of its own for the Waveshare 4-inch and the
+  Guition 10.1-inch: now playing, the rooms, and the queue with the library.
 - The rooms on the dashboard: the input "Rooms on the dashboard", player names in order with commas; empty for all.
 - Music Assistant is asked often only while a tile of this plugin is on the glass.
 - Covers come from Music Assistant's image proxy and are decoded by the screen's JPEG hardware; a PNG or progressive

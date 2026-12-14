@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+- The 10-inch player has the look of the wall tablets: a flat layout, the cover running out into its blur.
+- On the 10-inch the queue, the playlists (with radio and favourites) and the speakers open beside the cover. A tap
+  on a speaker's name picks the room, its circle groups it. A tap on a playlist plays it, a hold adds it to the queue.
+- The 4-inch has a new player: the cover over the whole glass, keys for quieter and louder, a swipe up or down on the
+  cover for the volume and sideways for the track.
+- A track length Music Assistant sends with a decimal point is read: the progress bar and seeking work again.
+
 ## 0.5.1
 - The room of a tile finds its player by the whole name first, then by its beginning ("Badezimmer" finds "Bad"),
   then by a part of it: "Bad" no longer lands on another room whose name contains it.
